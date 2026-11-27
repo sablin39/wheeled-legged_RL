@@ -59,7 +59,7 @@
 
 - [Isaac Lab](https://github.com/isaac-sim/IsaacLab)
 - [RSL-RL](https://github.com/leggedrobotics/rsl_rl)
-- 本仓库 `source/agent_world`、`source/agent_tasks`、`source/agent_rl`（可编辑安装）
+- 本仓库 `src/agent_world`、`src/agent_tasks`、`src/agent_rl`（可编辑安装）
 
 ## Installations
 
@@ -75,42 +75,31 @@
 
 ### 3. Repo Installation
 
-使用 `uv` 创建独立的 Python 3.12 环境，并应用本仓库验证过的依赖约束：
+根目录 `pyproject.toml` 是唯一的构建与依赖配置，统一管理 `src/agent_world`、`src/agent_tasks`、`src/agent_rl` 三个导入包；不再使用子目录 `setup.py`、子目录 `pyproject.toml` 或独立 `constraints/` 文件。`[tool.uv]` 中的 `override-dependencies` 统一处理 Isaac 上游依赖覆盖，索引和 CUDA wheel 来源也在同一文件中声明。
+
+安装完整的 Isaac Sim / Isaac Lab / RSL-RL 环境：
 
 ```bash
 uv venv --python 3.12 .venv
 source .venv/bin/activate
-uv pip install \
-  --index https://pypi.nvidia.com \
-  --index-strategy unsafe-best-match \
-  --torch-backend cu130 \
-  --prerelease=allow \
-  --overrides constraints/isaaclab-3.0.txt \
-  'isaaclab[isaacsim,video]==3.0.0' 'isaacsim[all,extscache]==6.2.0.0'
-
-uv pip install \
-  --index https://pypi.nvidia.com \
-  --index-strategy unsafe-best-match \
-  --torch-backend cu130 \
-  --overrides constraints/isaaclab-3.0.txt \
-  -e source/agent_world -e source/agent_tasks -e 'source/agent_rl[export]'
+uv sync --extra sim --extra export
 ```
+
+`sim` extra 安装 Isaac Sim 6.2 和 Isaac Lab 3.0；`export` extra 安装 ONNX 与 ONNX Runtime。也可在同一个环境中按需组合 `wandb` 和 `neptune` extras。`uv sync` 自动生成的 `uv.lock` 用于复现依赖解析结果，不需要额外的手工约束文件。
+
+仅需独立开发 RSL-RL 算法时，不选择 `sim` extra 即可避免安装 Isaac，仍使用同一个 `.venv`：
+
+```bash
+uv sync --extra export
+```
+
+此配置包含 PPO、DreamWaQ、HIM、NP3O、导出工具和独立 `VecEnv` 接口，不包含 Isaac 任务或仿真脚本。完整环境同时支持独立算法开发与 Isaac 任务，无需另建虚拟环境；若已安装完整环境，无需执行这条精简安装命令，以免 `uv sync` 移除仿真依赖。
 
 首次启动 Isaac Sim 需要接受 NVIDIA Omniverse EULA；非交互环境可设置 `OMNI_KIT_ACCEPT_EULA=YES`。首次启动还会下载扩展和资产，耗时可能较长。
 
 > **注意**：入口脚本会将仓库根目录加入 `sys.path`，因此可直接从仓库根目录运行。若从其他工作目录调用，请使用脚本绝对路径，确保资产相对路径仍指向本仓库。
 
-`constraints/isaaclab-3.0.txt` 沿用 Isaac Lab 官方依赖覆盖规则，因此 `uv pip check` 会报告 `isaacsim-core` 的 `fsspec==2026.2.0` 和 `isaacsim-kernel` 的 `urllib3==2.7.0` 元数据约束分别被 `fsspec==2026.6.0` 和 `urllib3==2.8.0` 覆盖；实测上述工作负载均可运行。
-
-仅需独立开发 RSL-RL 算法时，可不安装 Isaac Sim / Isaac Lab：
-
-```bash
-uv venv --python 3.12 .venv-rsl
-uv pip install --python .venv-rsl/bin/python --torch-backend cu130 \
-  -e 'source/agent_rl[export]'
-```
-
-此环境包含 PPO、DreamWaQ、HIM、NP3O、导出工具和独立 `VecEnv` 接口，不包含 Isaac 任务或仿真脚本。
+`uv pip check` 会报告 `isaacsim-core` 的 `fsspec==2026.2.0` 和 `isaacsim-kernel` 的 `urllib3==2.7.0` 元数据约束分别被较高的 `fsspec==2026.9.0` 和 `urllib3==2.8.0` 覆盖。这些较高版本由 Isaac Lab 的解析规则允许，并已通过本项目实际仿真、训练和导出验证。`ipython==9.10.1` 则是有意保留的兼容版本，因为 Isaac Lab 的 `moviepy<2` 依赖要求 `decorator<5`，而更新的 IPython 要求 `decorator>=5.1`，不能简单地全部取最高版本。类似地，`onnxruntime-gpu==1.26.0` 是 `isaacsim-robot` 的精确运行时要求，因此 GPU 执行提供方也保留其兼容版本。
 
 ## Usage
 
@@ -215,14 +204,14 @@ python scripts/utils/export_velocity_trace_html.py \
 
 ## Algorithms
 
-- **PPO**（common）：`source/agent_rl/agent_rl/rsl_rl/`
+- **PPO**（common）：`src/agent_rl/rsl_rl/`
 - **DreamWaQ**：`algorithms/ppo_dreamwaq.py` + `modules/actor_critic_dreamwaq.py` + `runners/on_policy_runner_dreamwaq.py`
 - **HIMLoco（HIM）**：`algorithms/ppo_him.py` + `modules/actor_critic_him.py` + `modules/him_estimator.py`
 - **NP3O（BarlowTwins）**：`algorithms/np3o.py` + `modules/actor_critic_balowtwins.py`
 
 ## State Machines
 
-位于 `source/agent_tasks/agent_tasks/direct/wheelbipe/state_machines/`，由 `manager/mdp/state_machine/` 驱动：
+位于 `src/agent_tasks/direct/wheelbipe/state_machines/`，由 `manager/mdp/state_machine/` 驱动：
 
 - **腾空-落地状态机**：`airborne.py` / `jump_takeoff.py` / `step_up.py` / `stair.py`
 - **小陀螺平移模式**：平移状态下保持自旋、移动稳定
@@ -243,21 +232,19 @@ python scripts/view_robot.py --task=Robotics-Wheelbipe-V14-Rough-Play-v0 --num_e
 
 ```
 wheeled-legged_RL/
-├── source/
+├── src/
 │   ├── agent_world/                 # 机器人资产、地形、执行器
-│   │   └── agent_world/
-│   │       ├── actuators/           # 执行器（M3508、差速、学习速度）
-│   │       ├── assets/              # 机器人描述（wheelbipe V13 / V14 / 25_v3）
-│   │       └── terrains/            # 地形生成（高度场）
+│   │   ├── actuators/               # 执行器（M3508、差速、学习速度）
+│   │   ├── assets/                  # 机器人描述与 USD 资产（wheelbipe V13 / V14 / 25_v3）
+│   │   └── terrains/                # 地形生成（高度场）
 │   ├── agent_tasks/                 # 环境与任务定义
-│   │   └── agent_tasks/
-│   │       ├── direct/wheelbipe/    # wheelbipe 任务
-│   │       │   ├── agents/          # RSL-RL PPO 配置
-│   │       │   ├── state_machines/  # 状态机（airborne / jump / step_up / stair）
-│   │       │   └── wheelbipe_V14/   # V14 任务（env / env_cfg / cfg_utils）
-│   │       └── manager/mdp/         # 观测 / 奖励 / 事件 + 状态机 + 地形管理器
+│   │   ├── direct/wheelbipe/        # wheelbipe 任务
+│   │   │   ├── agents/              # RSL-RL PPO 配置
+│   │   │   ├── state_machines/      # 状态机（airborne / jump / step_up / stair）
+│   │   │   └── wheelbipe_V14/       # V14 任务（env / env_cfg / cfg_utils）
+│   │   └── manager/mdp/             # 观测 / 奖励 / 事件 + 状态机 + 地形管理器
 │   └── agent_rl/                    # RL 算法与 runner
-│       └── agent_rl/rsl_rl/
+│       └── rsl_rl/
 │           ├── algorithms/          # PPO / DreamWaQ / HIM / NP3O
 │           ├── modules/             # actor-critic、估计器、VQ-VAE、policy
 │           ├── runners/             # on-policy runner（含各算法变体）
@@ -274,9 +261,9 @@ wheeled-legged_RL/
 
 | 目录 / 文件 | 用途 |
 | --- | --- |
-| `source/agent_world` | 机器人资产、地形生成器、执行器（Isaac Lab 世界层） |
-| `source/agent_tasks` | 环境与任务定义、奖励函数、状态机、地形管理器 |
-| `source/agent_rl` | RL 算法（PPO / DreamWaQ / HIM / NP3O）、runner、网络模块 |
+| `src/agent_world` | 机器人资产、地形生成器、执行器（Isaac Lab 世界层） |
+| `src/agent_tasks` | 环境与任务定义、奖励函数、状态机、地形管理器 |
+| `src/agent_rl` | RL 算法（PPO / DreamWaQ / HIM / NP3O）、runner、网络模块 |
 | `scripts/rsl_rl/` | 训练与 play 入口脚本 |
 | `scripts/utils/` | 速度轨迹可视化、实时绘图 |
 | `pretrained/` | 预训练模型与参数 |
