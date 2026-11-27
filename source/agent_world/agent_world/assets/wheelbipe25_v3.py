@@ -22,7 +22,7 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{AssetPath}/usd_files/wheelbipe25_v3_loop/wheelbipe25_v3_loop.usd",
         activate_contact_sensors=True,
-        copy_from_source=True,  # Required for proper articulation loading in Isaac Lab 2.3.0
+        copy_from_source=True,  # Required for proper articulation loading
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
             retain_accelerations=False,
@@ -72,11 +72,11 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
                 ".*_rear1_joint": 1.0,
                 ".*_front1_joint": 1.0,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -100,8 +100,8 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
         #     ],
         #     stiffness=0.0,
         #     damping=0.01,
-        #     effort_limit=5.,
-        #     # velocity_limit=50.,
+        #     actuator_effort_limit=5.,
+        #     # actuator_velocity_limit=50.,
         #     armature=0.0001,
         # ),
         # "spring": ImplicitActuatorCfg(
@@ -110,8 +110,8 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
         #     ],
         #     stiffness=0.,
         #     damping=0.01,
-        #     # effort_limit=1000,
-        #     # velocity_limit=100.,
+        #     # actuator_effort_limit=1000,
+        #     # actuator_velocity_limit=100.,
         #     armature=0.0001,
         # ),
         "wheel": IdealPDActuatorCfg(
@@ -120,8 +120,8 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
             ],
             stiffness=0.0,
             damping=0.1,
-            effort_limit=5.,
-            # velocity_limit=50.,
+            actuator_effort_limit=5.,
+            # actuator_velocity_limit=50.,
             armature=0.0001,
         ),
         "spring": IdealPDActuatorCfg(
@@ -130,8 +130,8 @@ Wheelbipe25_v3_CFG = ArticulationCfg(
             ],
             stiffness=0.,
             damping=0.01,
-            # effort_limit=1000,
-            # velocity_limit=100.,
+            # actuator_effort_limit=1000,
+            # actuator_velocity_limit=100.,
             armature=0.0001,
         ),
     },
@@ -154,11 +154,11 @@ Wheelbipe25_v3_IdealPD_CFG.actuators={
                 ".*_rear1_joint": 1.0,
                 ".*_front1_joint": 1.0,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -182,8 +182,8 @@ Wheelbipe25_v3_IdealPD_CFG.actuators={
             ],
             stiffness=0.0,
             damping=0.1,
-            effort_limit=5.,
-            # velocity_limit=50.,
+            actuator_effort_limit=5.,
+            # actuator_velocity_limit=50.,
             armature=0.0001,
         ),
         "spring": IdealPDActuatorCfg(
@@ -192,8 +192,8 @@ Wheelbipe25_v3_IdealPD_CFG.actuators={
             ],
             stiffness=0.,
             damping=0.01,
-            # effort_limit=1000,
-            # velocity_limit=100.,
+            # actuator_effort_limit=1000,
+            # actuator_velocity_limit=100.,
             armature=0.0001,
         ),
     }
@@ -217,11 +217,11 @@ Wheelbipe25_v3_DelayPD_CFG.actuators={
                 ".*_rear1_joint": 1.0,
                 ".*_front1_joint": 1.0,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -249,8 +249,8 @@ Wheelbipe25_v3_DelayPD_CFG.actuators={
             max_delay=4,
             stiffness=0.0,
             damping=0.1,
-            effort_limit=5.,
-            # velocity_limit=50.,
+            actuator_effort_limit=5.,
+            # actuator_velocity_limit=50.,
             armature=0.0001,
         ),
         "spring": DelayedPDActuatorCfg(
@@ -261,8 +261,8 @@ Wheelbipe25_v3_DelayPD_CFG.actuators={
             max_delay=4,
             stiffness=0.,
             damping=0.01,
-            # effort_limit=1000,
-            # velocity_limit=100.,
+            # actuator_effort_limit=1000,
+            # actuator_velocity_limit=100.,
             armature=0.0001,
         ),
     }

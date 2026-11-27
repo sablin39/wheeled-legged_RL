@@ -51,8 +51,10 @@ class M3508Actuator(IdealPDActuator):
         """Return the symmetric torque envelope for the provided joint velocities."""
         return self._lookup_torque_limit(torch.abs(joint_vel))
 
-    def _clip_effort(self, effort: torch.Tensor) -> torch.Tensor:
-        max_effort = torch.minimum(self.torque_limit(self._joint_vel), self.effort_limit)
+    def _clip_effort(self, effort: torch.Tensor, joint_vel: torch.Tensor | None = None) -> torch.Tensor:
+        if joint_vel is None:
+            joint_vel = self._joint_vel
+        max_effort = torch.minimum(self.torque_limit(joint_vel), self.actuator_effort_limit)
         min_effort = -max_effort
         return torch.clip(effort, min=min_effort, max=max_effort)
 

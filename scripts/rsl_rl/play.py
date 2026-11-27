@@ -15,6 +15,10 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
+import os
+import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from isaaclab.app import AppLauncher
 
@@ -41,6 +45,7 @@ parser.add_argument(
 parser.add_argument("--plot", action="store_true", default=False, help="Enable real-time data visualization (matplotlib).")
 parser.add_argument("--expand_obs_dims", action="store_true", default=False, help="Whether to pad observation to four dims.")
 parser.add_argument("--max_steps", type=int, default=0, help="Stop play after this many steps; 0 runs until closed.")
+parser.add_argument("--export_dir", type=str, default=None, help="Override the TorchScript/ONNX export directory.")
 parser.add_argument("--slip_debug", action="store_true", default=False, help="Print wheel-ground slip diagnostics.")
 parser.add_argument("--slip_debug_interval", type=int, default=50, help="Steps between slip diagnostic prints.")
 parser.add_argument("--slip_wheel_radius", type=float, default=None, help="Wheel radius used by slip diagnostics.")
@@ -81,6 +86,7 @@ simulation_app = app_launcher.app
 
 import warnings
 import logging
+from collections.abc import Mapping
 # 抑制quat_rotate弃用警告，避免卡顿
 # 这个警告来自isaaclab.utils.math，通过warnings和logging都可能输出
 warnings.filterwarnings("ignore", message=".*quat_rotate.*", category=UserWarning)
@@ -101,6 +107,8 @@ import copy
 
 import isaaclab.utils.math as math_utils
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg
+from isaaclab_rl.entrypoints.common import apply_video_recording
+from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
 from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
 # 导入自定义键盘控制器（同目录下的文件）
 import sys
@@ -114,7 +122,6 @@ except ImportError:
     PLOT_AVAILABLE = False
     print("[WARNING] RealtimePlotter not available. Install matplotlib to use --plot")
 from isaaclab.managers import ObservationTermCfg as ObsTerm
-from isaaclab.utils.dict import print_dict
 from isaaclab_tasks.utils import parse_env_cfg
 
 from rsl_rl.runners import *  # noqa: F401
@@ -128,7 +135,7 @@ from agent_rl.rsl_rl.runners.on_policy_runner_dreamwaq import OnPolicyDreamWaqRu
 
 def _obs_tensor_for_barlow_twins(obs, device):
     """与训练一致：优先 ``on_constraint`` 展平向量（NP3O / BarlowTwins）。"""
-    if isinstance(obs, dict):
+    if isinstance(obs, Mapping):
         if "on_constraint" in obs:
             x = obs["on_constraint"]
         elif "policy" in obs:
@@ -182,8 +189,8 @@ def camera_follow(env):
     if not hasattr(camera_follow, "smooth_camera_positions"):
         camera_follow.smooth_camera_positions = []
     # 获取机器人位置和方向
-    robot_pos = env.unwrapped.scene["robot"].data.root_pos_w[0]
-    robot_quat = env.unwrapped.scene["robot"].data.root_quat_w[0]
+    robot_pos = env.unwrapped.scene["robot"].data.root_pos_w.torch[0]
+    robot_quat = env.unwrapped.scene["robot"].data.root_quat_w.torch[0]
     # 计算相机位置
     camera_offset = torch.tensor([-3.0, 0.0, 0.5], dtype=torch.float32, device=env.device)
     camera_pos = math_utils.transform_points(
@@ -235,8 +242,8 @@ def compute_wheel_slip_diagnostics(env_u, wheel_radius: float | None, contact_th
     if radius is None:
         radius = float(getattr(env_u.cfg, "height_reward_airborne_wheel_radius", 0.06))
 
-    wheel_lin_vel_w = robot_data.body_lin_vel_w[:, wheel_link_idx]
-    wheel_ang_vel_w = robot_data.body_ang_vel_w[:, wheel_link_idx]
+    wheel_lin_vel_w = robot_data.body_lin_vel_w.torch[:, wheel_link_idx]
+    wheel_ang_vel_w = robot_data.body_ang_vel_w.torch[:, wheel_link_idx]
     bottom_offset_w = torch.zeros_like(wheel_lin_vel_w)
     bottom_offset_w[..., 2] = -float(radius)
     contact_vel_w = wheel_lin_vel_w + torch.cross(wheel_ang_vel_w, bottom_offset_w, dim=-1)
@@ -247,7 +254,7 @@ def compute_wheel_slip_diagnostics(env_u, wheel_radius: float | None, contact_th
     if hasattr(env_u, "contact_sensor") and hasattr(env_u, "_get_wheel_contact_force_peaks"):
         net_forces_hist = getattr(getattr(env_u.contact_sensor, "data", None), "net_forces_w_history", None)
         if net_forces_hist is not None:
-            contact_peaks = env_u._get_wheel_contact_force_peaks(net_forces_hist)
+            contact_peaks = env_u._get_wheel_contact_force_peaks(net_forces_hist.torch)
             wheel_count = min(contact_peaks.shape[-1], slip_speed.shape[-1])
             contact_mask = torch.zeros_like(slip_speed, dtype=torch.bool)
             if wheel_count > 0:
@@ -255,7 +262,7 @@ def compute_wheel_slip_diagnostics(env_u, wheel_radius: float | None, contact_th
 
     if hasattr(env_u, "_wheel_idx"):
         wheel_joint_idx = list(getattr(env_u, "_wheel_idx", []))
-        wheel_surface_speed = torch.abs(robot_data.joint_vel[:, wheel_joint_idx]) * float(radius)
+        wheel_surface_speed = torch.abs(robot_data.joint_vel.torch[:, wheel_joint_idx]) * float(radius)
     else:
         wheel_surface_speed = None
     wheel_center_speed = torch.linalg.norm(wheel_lin_vel_w[..., :2], dim=-1)
@@ -295,7 +302,7 @@ def export_policy_as_onnx_exp(
                 obs,
                 os.path.join(path, filename),
                 export_params=True,
-                opset_version=11,
+                opset_version=18,
                 verbose=verbose,
                 input_names=["obs"],
                 output_names=["actions"],
@@ -356,9 +363,8 @@ def main():
     log_dir = os.path.dirname(resume_path)
 
     # create isaac environment
-    # 键盘模式需要渲染窗口（render_mode=None会显示窗口）
-    render_mode = "rgb_array" if args_cli.video else None
-    env = gym.make(args_cli.task, cfg=env_cfg, render_mode=render_mode)
+    apply_video_recording(env_cfg, log_dir, args_cli, subdir="play", checkpoint_path=resume_path)
+    env = gym.make(args_cli.task, cfg=env_cfg)
     
     # 键盘模式：在环境创建后初始化控制器
     if args_cli.keyboard and controller is not None:
@@ -403,22 +409,13 @@ def main():
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
 
-    # wrap for video recording
-    if args_cli.video:
-        video_kwargs = {
-            "video_folder": os.path.join(log_dir, "videos", "play"),
-            "step_trigger": lambda step: step == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print("[INFO] Recording videos during training.")
-        print_dict(video_kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
-
     runner_class = eval(getattr(agent_cfg, "runner_class", "OnPolicyRunner"))
     # wrap around environment for rsl-rl
     if runner_class is OnPolicyRunner:
         from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+        agent_cfg = cli_args.apply_legacy_agent_cfg(agent_cfg, resume_path)
+        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     else:
         from agent_rl.rsl_rl.env import RslRlVecEnvWrapper
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
@@ -427,7 +424,7 @@ def main():
     runner = runner_class(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
     # load previously trained model
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-    runner.load(resume_path)
+    cli_args.load_runner_checkpoint(runner, resume_path, device=agent_cfg.device)
 
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
@@ -455,27 +452,14 @@ def main():
         print("[INFO] 初始环境重置完成，所有键盘命令已设置为默认值")
 
     # # export policy to onnx/jit
-    runner.alg.policy.eval()
-    export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
     if runner_class is OnPolicyRunner:
-        if args_cli.expand_obs_dims:
-            # from agent_rl.rsl_rl.utils.exporter import export_policy_as_jit, export_policy_as_onnx
-            exp_obs = torch.zeros(1,1,1,28)
-            # export_policy_as_jit(
-            #     runner.alg.policy, exp_obs, path=export_model_dir, filename="policy.pt"
-            # )
-            export_policy_as_onnx_exp(
-                runner.alg.policy, exp_obs, path=export_model_dir, filename="policy.onnx"
-            )
-        else:
-            from isaaclab_rl.rsl_rl import export_policy_as_jit, export_policy_as_onnx
-            normalizer = getattr(runner, "obs_normalizer", None)
-            export_policy_as_jit(
-                runner.alg.policy, normalizer, path=export_model_dir, filename="policy.pt"
-            )
-            export_policy_as_onnx(
-                runner.alg.policy, normalizer=normalizer, path=export_model_dir, filename="policy.onnx"
-            )
+        runner.alg.eval_mode()
+    else:
+        runner.alg.policy.eval()
+    export_model_dir = args_cli.export_dir or os.path.join(os.path.dirname(resume_path), "exported")
+    if runner_class is OnPolicyRunner:
+        runner.export_policy_to_jit(path=export_model_dir, filename="policy.pt")
+        runner.export_policy_to_onnx(path=export_model_dir, filename="policy.onnx")
     elif runner_class is OnPolicyDreamWaqRunner:
         from agent_rl.rsl_rl.utils.exporter_normal import export_policy_as_jit, export_policy_as_onnx
         export_policy_as_jit(
@@ -584,7 +568,7 @@ def main():
     slip_max = 0.0
     while simulation_app.is_running():
         start_time = time.time()
-        # print(env.unwrapped.robot.data.applied_torque[0, env.unwrapped._spring_idx])
+        # print(env.unwrapped.robot.data.applied_torque.torch[0, env.unwrapped._spring_idx])
         # 键盘控制：ws加减速（非增量式），ad转向（非增量式），zx高度（增量式）
         cmd_info = None
         if args_cli.keyboard and controller is not None:
@@ -623,9 +607,9 @@ def main():
                         code_vel[3] = code_vel[3] / 5.0  # 将 code_vel 的最后一个元素（高度）缩放回实际范围
                         code_vel[-2:] = code_vel[-2:] * 100.0 + 250.  # 将 code_vel 的最后两个元素（弹簧力）缩放回实际范围
                         if hasattr(env.unwrapped, "robot"):
-                            sim_vx = float(env.unwrapped.robot.data.root_lin_vel_b[0, 0].item())
-                            sim_vz = float(env.unwrapped.robot.data.root_lin_vel_b[0, 2].item())
-                            sim_h = float(env.unwrapped.robot.data.root_pos_w[0, 2].item()-env.unwrapped.ground_z_est.item())
+                            sim_vx = float(env.unwrapped.robot.data.root_lin_vel_b.torch[0, 0].item())
+                            sim_vz = float(env.unwrapped.robot.data.root_lin_vel_b.torch[0, 2].item())
+                            sim_h = float(env.unwrapped.robot.data.root_pos_w.torch[0, 2].item()-env.unwrapped.ground_z_est.item())
                             sim_s = env.unwrapped.spring_force[0].detach().cpu()
                             est_vx = float(code_vel[0].item())
                             est_vz = float(code_vel[2].item())
@@ -676,13 +660,13 @@ def main():
                         print(f"[调试] 策略输出轮子动作: {wheel_actions}")
                     # 检查实际状态：角速度 / 线速度 / 高度
                     if hasattr(env.unwrapped, "robot"):
-                        actual_omega = env.unwrapped.robot.data.root_ang_vel_b[0, 2].item()
+                        actual_omega = env.unwrapped.robot.data.root_ang_vel_b.torch[0, 2].item()
                         print(f"[调试] 实际角速度: {actual_omega:.3f} rad/s, 目标: {cmd_info.get('omega_z', 0):.3f} rad/s")
-                        actual_vx = env.unwrapped.robot.data.root_lin_vel_b[0, 0].item()
+                        actual_vx = env.unwrapped.robot.data.root_lin_vel_b.torch[0, 0].item()
                         print(f"[调试] 实际前向速度: {actual_vx:.3f} m/s, 目标: {cmd_info.get('v_x', 0):.3f} m/s")
                         if hasattr(env.unwrapped, "height_cmd"):
                             target_h = float(env.unwrapped.height_cmd[0].item())
-                            actual_h = env.unwrapped.robot.data.root_pos_w[0, 2].item()
+                            actual_h = env.unwrapped.robot.data.root_pos_w.torch[0, 2].item()
                             print(f"[调试] 实际高度: {actual_h:.3f} m, 目标: {target_h:.3f} m")
                     # 跳跃调试：窗口内最高高度 vs 目标跳跃高度
                     if jpm is not None and jump_active:
@@ -729,7 +713,7 @@ def main():
                         env0_center = slip_info["wheel_center_speed"][0].detach().cpu().tolist()
                         surface = slip_info["wheel_surface_speed"]
                         env0_surface = surface[0].detach().cpu().tolist() if surface is not None else None
-                        yaw_rate = float(env.unwrapped.robot.data.root_ang_vel_b[0, 2].item())
+                        yaw_rate = float(env.unwrapped.robot.data.root_ang_vel_b.torch[0, 2].item())
                         cmd = getattr(env.unwrapped, "command", None)
                         cmd_yaw = float(cmd[0, 2].item()) if torch.is_tensor(cmd) and cmd.shape[-1] >= 3 else float("nan")
                         print(
@@ -829,7 +813,7 @@ def main():
                 if hasattr(env.unwrapped, 'relative_body_h_now'):
                     actual_h = float(env.unwrapped.relative_body_h_now[0].item())
                 elif hasattr(env.unwrapped, 'robot'):
-                    actual_h = float(env.unwrapped.robot.data.root_pos_w[0, 2].item())
+                    actual_h = float(env.unwrapped.robot.data.root_pos_w.torch[0, 2].item())
                 
                 if hasattr(env.unwrapped, 'jump_phase_manager'):
                     jpm = env.unwrapped.jump_phase_manager
@@ -842,8 +826,8 @@ def main():
                 if hasattr(env.unwrapped, 'robot') and hasattr(env.unwrapped.robot.data, 'applied_torque'):
                     if hasattr(env.unwrapped, '_wheel_idx') and hasattr(env.unwrapped.robot.data, 'joint_vel'):
                         wheel_idx = env.unwrapped._wheel_idx
-                        torques = env.unwrapped.robot.data.applied_torque[0, wheel_idx]
-                        wheel_vel = env.unwrapped.robot.data.joint_vel[0, wheel_idx]
+                        torques = env.unwrapped.robot.data.applied_torque.torch[0, wheel_idx]
+                        wheel_vel = env.unwrapped.robot.data.joint_vel.torch[0, wheel_idx]
                         wheel_power = torques * wheel_vel
                         if len(wheel_power) >= 2:
                             power_left = float(wheel_power[0].item())
@@ -854,11 +838,11 @@ def main():
                 if hasattr(env.unwrapped, 'robot') and hasattr(env.unwrapped.robot.data, 'applied_torque'):
                     indices = getattr(plotter, 'active_joint_indices', [])
                     if indices:
-                        torques = env.unwrapped.robot.data.applied_torque[0, indices]
+                        torques = env.unwrapped.robot.data.applied_torque.torch[0, indices]
                         leg_torques = [float(t.item()) for t in torques]
                     elif hasattr(env.unwrapped, '_legs_act_idx'):
                         leg_idx = env.unwrapped._legs_act_idx
-                        torques = env.unwrapped.robot.data.applied_torque[0, leg_idx]
+                        torques = env.unwrapped.robot.data.applied_torque.torch[0, leg_idx]
                         leg_torques = [float(t.item()) for t in torques]
                 
                 # 获取弹簧力
@@ -888,7 +872,7 @@ def main():
         # 实时通过世界坐标计算机器人（env 0）当前所在地形格子和类型，每 50 步打印一次
         if terrain_debug_info is not None and timestep % 50 == 0:
             _x0, _y0, _cs, _nr, _nc, _c2t = terrain_debug_info
-            _pos = env.unwrapped.robot.data.root_pos_w[0]
+            _pos = env.unwrapped.robot.data.root_pos_w.torch[0]
             _px, _py = float(_pos[0].item()), float(_pos[1].item())
             _row = int((_px - _x0) / _cs)
             _col = int((_py - _y0) / _cs)

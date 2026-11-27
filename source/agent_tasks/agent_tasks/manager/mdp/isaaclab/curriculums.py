@@ -651,7 +651,7 @@ class BaseVerticalAssistForceProgression(ManagerTermBase):
             return
         force_w = torch.zeros_like(forces)
         force_w[..., 2] = force_z
-        body_quat_w = asset.data.body_quat_w[env_ids_t[:, None], body_ids]
+        body_quat_w = asset.data.body_quat_w.torch[env_ids_t[:, None], body_ids]
         forces[:] = quat_apply_inverse(body_quat_w.reshape(-1, 4), force_w.reshape(-1, 3)).reshape_as(forces)
         asset.set_external_force_and_torque(
             forces=forces,

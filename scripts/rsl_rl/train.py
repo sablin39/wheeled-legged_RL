@@ -15,8 +15,10 @@
 """Launch Isaac Sim Simulator first."""
 
 import argparse
-import inspect
+import os
 import sys
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from isaaclab.app import AppLauncher
 
@@ -51,9 +53,6 @@ args_cli, hydra_args = parser.parse_known_args()
 if args_cli.video:
     args_cli.enable_cameras = True
 
-# clear out sys.argv for Hydra
-sys.argv = [sys.argv[0]] + hydra_args
-
 # launch omniverse app
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
@@ -85,10 +84,11 @@ from isaaclab.envs import (
     ManagerBasedRLEnvCfg,
     multi_agent_to_single_agent,
 )
-from isaaclab.utils.dict import print_dict
 from isaaclab.utils.io import dump_yaml
 from isaaclab_rl.rsl_rl import RslRlOnPolicyRunnerCfg
-from isaaclab_tasks.utils.hydra import hydra_task_config
+from isaaclab_rl.entrypoints.common import apply_video_recording
+from isaaclab_rl.rsl_rl.utils import check_rsl_rl_version, handle_deprecated_rsl_rl_cfg
+from isaaclab_tasks.utils import resolve_task_config
 
 from rsl_rl.runners import *  # noqa: F401
 from agent_rl.rsl_rl.runners import *  # noqa: F401
@@ -109,8 +109,16 @@ if args_cli.task and args_cli.task.startswith('='):
 def _load_policy_for_finetune(runner, checkpoint_path: str) -> None:
     """Load matching policy tensors only, without optimizer or iteration state."""
     loaded_dict = torch.load(checkpoint_path, weights_only=False, map_location=runner.device)
-    source_state = loaded_dict["model_state_dict"]
-    target_state = runner.alg.policy.state_dict()
+    if type(runner) is OnPolicyRunner:
+        target_model = runner.alg._raw_actor
+        if "actor_state_dict" in loaded_dict:
+            source_state = loaded_dict["actor_state_dict"]
+        else:
+            source_state = cli_args.map_legacy_rsl_rl_state(loaded_dict["model_state_dict"], "actor")
+    else:
+        target_model = runner.alg.policy
+        source_state = loaded_dict["model_state_dict"]
+    target_state = target_model.state_dict()
     compatible_state = {}
     expanded_state = {}
     skipped = []
@@ -132,7 +140,7 @@ def _load_policy_for_finetune(runner, checkpoint_path: str) -> None:
             skipped.append((key, tuple(value.shape), tuple(target_value.shape) if target_value is not None else None))
     target_state.update(compatible_state)
     target_state.update(expanded_state)
-    runner.alg.policy.load_state_dict(target_state, strict=True)
+    target_model.load_state_dict(target_state, strict=True)
     runner.current_learning_iteration = 0
     print(
         f"[INFO]: Finetune checkpoint load: loaded {len(compatible_state)} policy tensors, "
@@ -175,7 +183,6 @@ def _attach_checkpoint_metadata(env_cfg, agent_cfg, checkpoint_path: str | None)
     setattr(agent_cfg, "launch_checkpoint", checkpoint_metadata)
 
 
-@hydra_task_config(args_cli.task, "rsl_rl_cfg_entry_point")
 def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agent_cfg: RslRlOnPolicyRunnerCfg):
     """Train with RSL-RL agent."""
     # override configurations with non-hydra CLI arguments
@@ -215,28 +222,21 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
     log_dir = os.path.join(log_root_path, log_dir)
 
     # create isaac environment
-    env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+    apply_video_recording(env_cfg, log_dir, args_cli, subdir="train")
+    env = gym.make(args_cli.task, cfg=env_cfg)
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
 
-    # wrap for video recording
-    if args_cli.video:
-        video_kwargs = {
-            "video_folder": os.path.join(log_dir, "videos", "train"),
-            "step_trigger": lambda step: step % args_cli.video_interval == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print("[INFO] Recording videos during training.")
-        print_dict(video_kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
-
     runner_class = eval(getattr(agent_cfg, "runner_class", "OnPolicyRunner"))
     # wrap around environment for rsl-rl
     if runner_class is OnPolicyRunner:
         from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+
+        if args_cli.resume_training:
+            agent_cfg = cli_args.apply_legacy_agent_cfg(agent_cfg, args_cli.checkpoint)
+        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     else:
         from agent_rl.rsl_rl.env import RslRlVecEnvWrapper
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
@@ -251,11 +251,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
         if args_cli.resume_training:
             # True continuation: restore optimizer/iteration and continue from the next iteration index.
-            load_signature = inspect.signature(runner.load)
-            if "load_iteration" in load_signature.parameters:
-                runner.load(resume_path, load_optimizer=True, load_iteration=True)
-            else:
-                runner.load(resume_path, load_optimizer=True)
+            cli_args.load_runner_checkpoint(runner, resume_path, resume=True, device=agent_cfg.device)
             runner.current_learning_iteration += 1
             print(
                 f"[INFO]: Resuming training from next iteration: {runner.current_learning_iteration}"
@@ -279,7 +275,12 @@ def main(env_cfg: ManagerBasedRLEnvCfg | DirectRLEnvCfg | DirectMARLEnvCfg, agen
 
 
 if __name__ == "__main__":
-    # run the main function
-    main()
+    env_cfg, agent_cfg = resolve_task_config(
+        args_cli.task,
+        "rsl_rl_cfg_entry_point",
+        play_mode=False,
+        overrides=hydra_args,
+    )
+    main(env_cfg, agent_cfg)
     # close sim app
     simulation_app.close()

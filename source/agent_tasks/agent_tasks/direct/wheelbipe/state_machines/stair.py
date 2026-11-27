@@ -97,6 +97,8 @@ class StairStateMachine(WheelbipeStateMachineBase):
 
     def _get_wheel_contact_mask(self, env) -> torch.Tensor:
         contact_forces = getattr(getattr(env.contact_sensor, "data", None), "net_forces_w_history", None)
+        if contact_forces is not None:
+            contact_forces = contact_forces.torch
         wheel_contact = torch.zeros(env.num_envs, 2, dtype=torch.bool, device=env.device)
         if contact_forces is None:
             return wheel_contact
@@ -116,6 +118,8 @@ class StairStateMachine(WheelbipeStateMachineBase):
 
     def _get_wheel_xy_contact_mask(self, env, threshold: float) -> torch.Tensor:
         contact_forces = getattr(getattr(env.contact_sensor, "data", None), "net_forces_w_history", None)
+        if contact_forces is not None:
+            contact_forces = contact_forces.torch
         wheel_contact = torch.zeros(env.num_envs, 2, dtype=torch.bool, device=env.device)
         if contact_forces is None or len(getattr(env, "_desired_contact_link_idx", [])) == 0:
             return wheel_contact
@@ -238,7 +242,7 @@ class StairStateMachine(WheelbipeStateMachineBase):
             )
         )
         body_relative_step_height = (
-            env.robot.data.root_pos_w[:, 2] - env.wheel_forward_stair_reference_height
+            env.robot.data.root_pos_w.torch[:, 2] - env.wheel_forward_stair_reference_height
         )
         env.wheel_forward_stair_body_relative_height_progress.copy_(
             torch.where(
@@ -364,7 +368,7 @@ class StairStateMachine(WheelbipeStateMachineBase):
                 elif addition_type == "height_track_exp":
                     sigma = max(float(addition_cfg.get("sigma", 0.01)), 1.0e-6)
                     height_error = (
-                        env.robot.data.root_pos_w[:, 2]
+                        env.robot.data.root_pos_w.torch[:, 2]
                         - env.wheel_forward_stair_reference_height
                         - env.wheel_forward_stair_height_cmd
                     )
@@ -384,7 +388,7 @@ class StairStateMachine(WheelbipeStateMachineBase):
                 elif addition_type == "wheel_above_reference_height":
                     margin = float(addition_cfg.get("margin", 0.0))
                     sigma = max(float(addition_cfg.get("sigma", 0.01)), 1.0e-6)
-                    wheel_z = env.robot.data.body_pos_w[:, env._wheel_link_idx, 2]
+                    wheel_z = env.robot.data.body_pos_w.torch[:, env._wheel_link_idx, 2]
                     if bool(addition_cfg.get("use_wheel_bottom", False)):
                         wheel_z = wheel_z - self._get_wheel_radius(env)
                     wheel_height_error = wheel_z - env.wheel_forward_stair_reference_height.unsqueeze(-1) - margin

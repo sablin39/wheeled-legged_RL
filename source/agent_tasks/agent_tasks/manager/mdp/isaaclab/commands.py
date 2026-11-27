@@ -41,7 +41,7 @@ class LinearStandingUniformVelocityCommand(UniformVelocityCommand):
         """Post-process velocity commands while keeping yaw active in standing envs."""
         if self.cfg.heading_command:
             env_ids = self.is_heading_env.nonzero(as_tuple=False).flatten()
-            heading_error = math_utils.wrap_to_pi(self.heading_target[env_ids] - self.robot.data.heading_w[env_ids])
+            heading_error = math_utils.wrap_to_pi(self.heading_target[env_ids] - self.robot.data.heading_w.torch[env_ids])
             self.vel_command_b[env_ids, 2] = torch.clip(
                 self.cfg.heading_control_stiffness * heading_error,
                 min=self.cfg.ranges.ang_vel_z[0],
@@ -451,19 +451,19 @@ class SpecialModeUniformVelocityCommand(UniformVelocityCommand):
 
         if bool(getattr(self.cfg, "special_mode_require_stable", False)):
             robot_data = self.robot.data
-            gravity_xy = robot_data.projected_gravity_b[env_ids, :2]
+            gravity_xy = robot_data.projected_gravity_b.torch[env_ids, :2]
             upright_max = float(getattr(self.cfg, "special_mode_stable_projected_gravity_xy_norm_max", 0.35))
             if upright_max > 0.0:
                 ready &= torch.linalg.norm(gravity_xy, dim=-1) <= upright_max
 
             lin_vel_max = float(getattr(self.cfg, "special_mode_stable_root_lin_vel_b_abs_max", 3.0))
             if lin_vel_max > 0.0:
-                root_lin_vel_abs = torch.amax(torch.abs(robot_data.root_lin_vel_b[env_ids]), dim=-1)
+                root_lin_vel_abs = torch.amax(torch.abs(robot_data.root_lin_vel_b.torch[env_ids]), dim=-1)
                 ready &= root_lin_vel_abs <= lin_vel_max
 
             ang_vel_max = float(getattr(self.cfg, "special_mode_stable_root_ang_vel_b_abs_max", 5.0))
             if ang_vel_max > 0.0:
-                root_ang_vel_abs = torch.amax(torch.abs(robot_data.root_ang_vel_b[env_ids]), dim=-1)
+                root_ang_vel_abs = torch.amax(torch.abs(robot_data.root_ang_vel_b.torch[env_ids]), dim=-1)
                 ready &= root_ang_vel_abs <= ang_vel_max
 
         return ready
@@ -590,7 +590,7 @@ class SpecialModeUniformVelocityCommand(UniformVelocityCommand):
             heading_ids = heading_ids[~special_mask[heading_ids]]
             if heading_ids.numel() > 0:
                 heading_error = math_utils.wrap_to_pi(
-                    self.heading_target[heading_ids] - self.robot.data.heading_w[heading_ids]
+                    self.heading_target[heading_ids] - self.robot.data.heading_w.torch[heading_ids]
                 )
                 self.vel_command_b[heading_ids, 2] = torch.clip(
                     self.cfg.heading_control_stiffness * heading_error,

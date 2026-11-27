@@ -104,10 +104,10 @@ def _enable_v13_wheel_height_scanners(cfg) -> None:
     base_scanner.debug_vis = False
 
     right_scanner = copy.deepcopy(base_scanner)
-    right_scanner.prim_path = "/World/envs/env_.*/Robot/right_wheel_link"
+    right_scanner.prim_path = "{ENV_REGEX_NS}/Robot/right_wheel_link"
 
     left_scanner = copy.deepcopy(base_scanner)
-    left_scanner.prim_path = "/World/envs/env_.*/Robot/left_wheel_link"
+    left_scanner.prim_path = "{ENV_REGEX_NS}/Robot/left_wheel_link"
 
     cfg.right_wheel_height_scanner = right_scanner
     cfg.left_wheel_height_scanner = left_scanner
@@ -365,7 +365,7 @@ class WheelbipeV13FlatEnvCfg(Wheelbipe25v3FlatEnvCfg):
     # curriculum: CurriculumCfg = CurriculumCfg()
     # events = EventCfg()
     # robot
-    robot_cfg: ArticulationCfg = Wheelbipe_V13_CFG.replace(prim_path="/World/envs/env_.*/Robot")
+    robot_cfg: ArticulationCfg = Wheelbipe_V13_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
 
     # joint offsets
 

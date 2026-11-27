@@ -150,7 +150,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
         )
 
     def _get_body_relative_ground_height(self, env) -> torch.Tensor:
-        return env.robot.data.root_pos_w[:, 2] - env.ground_z_est
+        return env.robot.data.root_pos_w.torch[:, 2] - env.ground_z_est
 
     def _get_landing_trajectory_reference(self, env) -> tuple[torch.Tensor, torch.Tensor]:
         self._ensure_landing_trajectory_buffers(env)
@@ -195,7 +195,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
         )
         contact_started = torch.any(wheel_exit_time >= start_contact_duration_s, dim=1)
         min_down_vel = max(float(landing_cfg.get("min_down_vel", 0.05)), 0.0)
-        lin_vel_z = env.robot.data.root_lin_vel_w[:, 2]
+        lin_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
         start_height = self._get_body_relative_ground_height(env)
         target_height = float(landing_cfg.get("target_height", landing_cfg.get("final_height", 0.24)))
         end_vel_z = min(float(landing_cfg.get("end_vel_z", 0.0)), 0.0)
@@ -597,7 +597,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
 
         reward_mask = self._get_reward_window_mask(env, addition_cfg)
         command_x = self._get_reward_command_lin_vel_x(env, addition_cfg)
-        root_vel_x = env.robot.data.root_lin_vel_b[:, 0]
+        root_vel_x = env.robot.data.root_lin_vel_b.torch[:, 0]
         command_threshold = max(float(addition_cfg.get("command_x_threshold", 1.0)), 0.0)
         root_vel_threshold = max(float(addition_cfg.get("root_x_threshold", 1.0)), 0.0)
 
@@ -633,8 +633,8 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
         return torch.norm(wheel_pos_heading_b, dim=-1)
 
     def _get_wheel_bottom_relative_to_base_z(self, env) -> torch.Tensor:
-        wheel_bottom_z = env.robot.data.body_pos_w[:, env._wheel_link_idx, 2] - self._get_wheel_radius(env)
-        return wheel_bottom_z - env.robot.data.root_pos_w[:, 2].unsqueeze(-1)
+        wheel_bottom_z = env.robot.data.body_pos_w.torch[:, env._wheel_link_idx, 2] - self._get_wheel_radius(env)
+        return wheel_bottom_z - env.robot.data.root_pos_w.torch[:, 2].unsqueeze(-1)
 
     def _get_contact_timer_below_mask(
         self,
@@ -923,7 +923,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
             landing_active = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         # 普通状态下使用“机身相对地面高度”；airborne 状态下改用轮位置构造的高度参考。
         # 腿长模式本身就是轮心口径；非腿长模式要加回轮半径，保持 root-to-ground 高度口径。
-        body_minus_highest_wheel_z = env.robot.data.root_pos_w[:, 2] - torch.amax(
+        body_minus_highest_wheel_z = env.robot.data.root_pos_w.torch[:, 2] - torch.amax(
             wheel_height_w, dim=1
         )
         if getattr(env, "_use_leg_length_height", None) is not None and env._use_leg_length_height():
@@ -1020,7 +1020,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                     threshold = float(addition_cfg["threshold"])
                     mode = addition_cfg.get("mode", "l1")
                     square_sigma = float(addition_cfg.get("square_sigma", 1.0))
-                    body_relative_ground_height = env.robot.data.root_pos_w[:, 2] - env.ground_z_est
+                    body_relative_ground_height = env.robot.data.root_pos_w.torch[:, 2] - env.ground_z_est
                     height_deficit = torch.clamp(
                         threshold - body_relative_ground_height,
                         min=0.0,
@@ -1039,6 +1039,8 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                         "net_forces_w_history",
                         None,
                     )
+                    if net_contact_forces is not None:
+                        net_contact_forces = net_contact_forces.torch
                     if net_contact_forces is None or len(getattr(env, "_undesired_contact_link_idx", [])) == 0:
                         added_reward = torch.zeros(env.num_envs, dtype=torch.float, device=env.device)
                     else:
@@ -1067,6 +1069,8 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                         "net_forces_w_history",
                         None,
                     )
+                    if net_contact_forces is not None:
+                        net_contact_forces = net_contact_forces.torch
                     if net_contact_forces is None or len(getattr(env, "_desired_contact_link_idx", [])) == 0:
                         added_reward = torch.zeros(env.num_envs, dtype=torch.float, device=env.device)
                     else:
@@ -1133,7 +1137,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                     else:
                         reward_mask_f = self._get_reward_window_mask(env, addition_cfg).float()
                         sigma = max(float(addition_cfg.get("sigma", 1.5)), 1.0e-6)
-                        wheel_torque = env.robot.data.applied_torque[:, wheel_idx]
+                        wheel_torque = env.robot.data.applied_torque.torch[:, wheel_idx]
                         max_wheel_torque = torch.abs(wheel_torque).max(dim=1).values
                         added_reward = reward_mask_f * torch.exp(
                             -torch.square(max_wheel_torque / sigma)
@@ -1156,7 +1160,7 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                     active_f = env.airborne_landing_traj_active.float()
                     sigma = max(float(addition_cfg.get("sigma", 0.25)), 1.0e-6)
                     _, v_ref = self._get_landing_trajectory_reference(env)
-                    vel_z = env.robot.data.root_lin_vel_w[:, 2]
+                    vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
                     added_reward = active_f * torch.exp(-torch.square(vel_z - v_ref) / sigma)
                 elif addition_type == "negative_lin_vel_z_after_wheel_contact":
                     wheel_exit_time = getattr(env, "airborne_wheel_contact_exit_time", None)
@@ -1169,9 +1173,9 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                         square_sigma = float(addition_cfg.get("square_sigma", 1.0))
                         wheel_contact_started = torch.any(wheel_exit_time >= start_duration_s, dim=1)
                         if use_world_frame:
-                            lin_vel_z = env.robot.data.root_lin_vel_w[:, 2]
+                            lin_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
                         else:
-                            lin_vel_z = env.robot.data.root_lin_vel_b[:, 2]
+                            lin_vel_z = env.robot.data.root_lin_vel_b.torch[:, 2]
                         down_vel = torch.clamp(-lin_vel_z, min=0.0)
                         added_reward = (
                             airborne_mask_f
@@ -1188,9 +1192,9 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                         sigma = max(float(addition_cfg.get("sigma", 1.0)), 1.0e-6)
                         wheel_contact_started = torch.any(wheel_exit_time >= start_duration_s, dim=1)
                         if use_world_frame:
-                            lin_vel_z = env.robot.data.root_lin_vel_w[:, 2]
+                            lin_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
                         else:
-                            lin_vel_z = env.robot.data.root_lin_vel_b[:, 2]
+                            lin_vel_z = env.robot.data.root_lin_vel_b.torch[:, 2]
                         added_reward = (
                             airborne_mask_f
                             * wheel_contact_started.float()
@@ -1250,8 +1254,8 @@ class AirborneStateMachine(WheelbipeStateMachineBase):
                     reward_mask_f = self._get_contact_timer_below_mask(env, addition_cfg).float()
                     sigma = max(float(addition_cfg.get("sigma", 0.25)), 1.0e-6)
                     wheel_radius = float(addition_cfg.get("wheel_radius", self._get_wheel_radius(env)))
-                    wheel_lin_vel_w = env.robot.data.body_lin_vel_w[:, env._wheel_link_idx]
-                    wheel_ang_vel_w = env.robot.data.body_ang_vel_w[:, env._wheel_link_idx]
+                    wheel_lin_vel_w = env.robot.data.body_lin_vel_w.torch[:, env._wheel_link_idx]
+                    wheel_ang_vel_w = env.robot.data.body_ang_vel_w.torch[:, env._wheel_link_idx]
                     bottom_offset_w = torch.zeros_like(wheel_lin_vel_w)
                     bottom_offset_w[..., 2] = -wheel_radius
                     wheel_bottom_vel_w = wheel_lin_vel_w + torch.cross(

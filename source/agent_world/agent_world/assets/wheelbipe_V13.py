@@ -33,7 +33,7 @@ Wheelbipe_V13_CFG = ArticulationCfg(
     spawn=sim_utils.UsdFileCfg(
         usd_path=f"{AssetPath}/usd_files/wheelbipe_V13/wheelbipe_V13.usd",
         activate_contact_sensors=True,
-        copy_from_source=True,  # Required for proper articulation loading in Isaac Lab 2.3.0
+        copy_from_source=True,  # Required for proper articulation loading
         rigid_props=sim_utils.RigidBodyPropertiesCfg(
             disable_gravity=False,
             retain_accelerations=False,
@@ -83,11 +83,11 @@ Wheelbipe_V13_CFG = ArticulationCfg(
                 ".*_rear1_joint": 2.5,
                 ".*_front1_joint": 2.5,
             },
-            effort_limit={
+            actuator_effort_limit={
                 ".*_rear1_joint": 40.,
                 ".*_front1_joint": 40.,
             },
-            velocity_limit={
+            actuator_velocity_limit={
                 ".*_rear1_joint": 20.,
                 ".*_front1_joint": 20.,
             },
@@ -105,8 +105,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
             stiffness=0.0,
             damping=0.0,
             armature=0.0001,
-            effort_limit=50,
-            velocity_limit=20,
+            actuator_effort_limit=50,
+            actuator_velocity_limit=20,
         ),
         # "wheel": ImplicitActuatorCfg(
         #     joint_names_expr=[
@@ -114,8 +114,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
         #     ],
         #     stiffness=0.0,
         #     damping=0.01,
-        #     effort_limit=5.,
-        #     # velocity_limit=50.,
+        #     actuator_effort_limit=5.,
+        #     # actuator_velocity_limit=50.,
         #     armature=0.0001,
         # ),
         # "spring": ImplicitActuatorCfg(
@@ -124,8 +124,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
         #     ],
         #     stiffness=0.,
         #     damping=0.01,
-        #     # effort_limit=1000,
-        #     # velocity_limit=100.,
+        #     # actuator_effort_limit=1000,
+        #     # actuator_velocity_limit=100.,
         #     armature=0.0001,
         # ),
         "wheel": IdealPDActuatorCfg(
@@ -134,8 +134,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
             ],
             stiffness=0.0,
             damping=0.2,
-            effort_limit=6.,
-            velocity_limit=60.,
+            actuator_effort_limit=6.,
+            actuator_velocity_limit=60.,
             armature=0.001,
         ),
         # "wheel": DCMotorCfg(
@@ -147,8 +147,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
         # damping=0.2,
         # # --- 电机特性曲线参数 ---
         # saturation_effort=7.0,    # 堵转（峰值）力矩 [Nm]
-        # effort_limit=5,          # 持续额定力矩 [Nm]
-        # velocity_limit=50.0,       # 空载最高转速 [rad/s]
+        # actuator_effort_limit=5,          # 持续额定力矩 [Nm]
+        # actuator_velocity_limit=50.0,       # 空载最高转速 [rad/s]
         # # # --- 物理摩擦参数（来自实测拟合，独立于控制阻尼作用于 PhysX 关节） ---
         # # friction=0.25,             # 静摩擦系数（死区阈值 ~0.2 Nm）
         # # dynamic_friction=0.0775,   # 动摩擦系数 [Nm，Coulomb常数项]
@@ -162,8 +162,8 @@ Wheelbipe_V13_CFG = ArticulationCfg(
             ],
             stiffness=0.,
             damping=50.0,
-            effort_limit=500,
-            velocity_limit=50.,
+            actuator_effort_limit=500,
+            actuator_velocity_limit=50.,
             armature=0.0001,
         ),
     },
@@ -186,11 +186,11 @@ Wheelbipe_V13_IdealPD_CFG.actuators={
                 ".*_rear1_joint": 1.0,
                 ".*_front1_joint": 1.0,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -215,8 +215,8 @@ Wheelbipe_V13_IdealPD_CFG.actuators={
             ],
             stiffness=0.0,
             damping=0.1,
-            effort_limit=5.,
-            # velocity_limit=50.,
+            actuator_effort_limit=5.,
+            # actuator_velocity_limit=50.,
             armature=0.0001,
         ),
         "spring": IdealPDActuatorCfg(
@@ -225,8 +225,8 @@ Wheelbipe_V13_IdealPD_CFG.actuators={
             ],
             stiffness=0.,
             damping=0.01,
-            # effort_limit=1000,
-            # velocity_limit=100.,
+            # actuator_effort_limit=1000,
+            # actuator_velocity_limit=100.,
             armature=0.0001,
         ),
     }
@@ -246,12 +246,12 @@ Wheelbipe_V13_DCMotor_CFG.actuators = {
                 ".*_rear1_joint": 2.5,
                 ".*_front1_joint": 2.5,
             },
-            effort_limit={
+            actuator_effort_limit={
                 ".*_rear1_joint": 25.,
                 ".*_front1_joint": 25.,
             },
             saturation_effort=40.0,
-            velocity_limit={
+            actuator_velocity_limit={
                 ".*_rear1_joint": 20.,
                 ".*_front1_joint": 20.,
             },
@@ -269,8 +269,8 @@ Wheelbipe_V13_DCMotor_CFG.actuators = {
             stiffness=0.0,
             damping=0.0,
             armature=0.0001,
-            effort_limit=100,
-            velocity_limit=20,
+            actuator_effort_limit=100,
+            actuator_velocity_limit=20,
         ),
         "wheel": DCMotorCfg(
             joint_names_expr=[
@@ -279,8 +279,8 @@ Wheelbipe_V13_DCMotor_CFG.actuators = {
             stiffness=0.0,
             damping=0.2,
             saturation_effort=7.0,
-            effort_limit=5.0,
-            velocity_limit=60.0,
+            actuator_effort_limit=5.0,
+            actuator_velocity_limit=60.0,
             armature=0.001,
         ),
         "spring": ImplicitActuatorCfg(
@@ -289,8 +289,8 @@ Wheelbipe_V13_DCMotor_CFG.actuators = {
             ],
             stiffness=0.,
             damping=200.0,
-            effort_limit=500,
-            velocity_limit=50.,
+            actuator_effort_limit=500,
+            actuator_velocity_limit=50.,
             armature=0.0001,
         ),
     }
@@ -314,11 +314,11 @@ Wheelbipe_V13_DelayPD_CFG.actuators={
                 ".*_rear1_joint": 2.0,
                 ".*_front1_joint": 2.0,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -345,8 +345,8 @@ Wheelbipe_V13_DelayPD_CFG.actuators={
             max_delay=3,
             stiffness=0.0,
             damping=0.2,
-            effort_limit=5.,
-            # velocity_limit=50.,
+            actuator_effort_limit=5.,
+            # actuator_velocity_limit=50.,
             armature=0.0001,
         ),
         "spring": IdealPDActuatorCfg(
@@ -355,8 +355,8 @@ Wheelbipe_V13_DelayPD_CFG.actuators={
             ],
             stiffness=0.,
             damping=0.01,
-            # effort_limit=1000,
-            # velocity_limit=100.,
+            # actuator_effort_limit=1000,
+            # actuator_velocity_limit=100.,
             armature=0.0001,
         ),
     }
@@ -413,7 +413,7 @@ Wheelbipe_V13_NS_CFG.actuators = {
         ],
         stiffness=0.0,
         damping=0.1,
-        effort_limit=5.,
+        actuator_effort_limit=5.,
         armature=0.0001,
     ),
     # NS版本没有spring actuator
@@ -454,7 +454,7 @@ Wheelbipe_V13_NS_IdealPD_CFG.actuators = {
         ],
         stiffness=0.0,
         damping=0.1,
-        effort_limit=5.,
+        actuator_effort_limit=5.,
         armature=0.0001,
     ),
 }
@@ -498,7 +498,7 @@ Wheelbipe_V13_NS_DelayPD_CFG.actuators = {
         max_delay=5,
         stiffness=0.0,
         damping=0.1,
-        effort_limit=5.,
+        actuator_effort_limit=5.,
         armature=0.0001,
     ),
 }

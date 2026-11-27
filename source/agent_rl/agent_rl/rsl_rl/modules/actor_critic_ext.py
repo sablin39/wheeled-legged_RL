@@ -8,12 +8,10 @@ from __future__ import annotations
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
-from rsl_rl.modules import ActorCritic
-
 from agent_rl.rsl_rl.modules.policy import *  # noqa: F401
 
 
-class ActorCriticExt(ActorCritic):
+class ActorCriticExt(nn.Module):
     def __init__(
             self,
             num_observations,

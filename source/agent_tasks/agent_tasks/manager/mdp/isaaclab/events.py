@@ -14,13 +14,14 @@
 import torch
 from typing import TYPE_CHECKING
 
-from isaaclab.assets import Articulation, RigidObject
+from isaaclab.assets.articulation.base_articulation import BaseArticulation
+from isaaclab.assets import RigidObject
 from isaaclab.managers import SceneEntityCfg
 import numpy as np
 import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
 from isaaclab.actuators import IdealPDActuator, ImplicitActuator
-from isaaclab.assets import Articulation, DeformableObject, RigidObject
+from isaaclab.assets import DeformableObject, RigidObject
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 from isaaclab.terrains import TerrainImporter
 from typing import  Literal
@@ -88,7 +89,7 @@ def _install_effort_output_randomizer(actuator) -> None:
         if torch.any(noise_std > 0.0):
             disturbed_effort = disturbed_effort + torch.randn_like(disturbed_effort) * noise_std
         actuator.computed_effort = disturbed_effort
-        actuator.applied_effort = actuator._clip_effort(disturbed_effort)
+        actuator.applied_effort = actuator._clip_effort(disturbed_effort, joint_vel)
         result.joint_efforts = actuator.applied_effort
         result.joint_positions = None
         result.joint_velocities = None
@@ -161,9 +162,9 @@ class randomize_actuator_effort_output(ManagerTermBase):
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: Articulation = env.scene[self.asset_cfg.name]
+        self.asset: BaseArticulation = env.scene[self.asset_cfg.name]
 
-        if not isinstance(self.asset, Articulation):
+        if not isinstance(self.asset, BaseArticulation):
             raise TypeError("randomize_actuator_effort_output only supports Articulation assets.")
         if not hasattr(self.asset, "actuators"):
             raise TypeError("Asset does not expose explicit actuator models.")
@@ -252,7 +253,7 @@ def randomize_rigid_body_inertia(
         only during the initialization of the environment.
     """
     # extract the used quantities (to enable type-hinting)
-    asset: Articulation = env.scene[asset_cfg.name]
+    asset: BaseArticulation = env.scene[asset_cfg.name]
     # resolve environment ids
     if env_ids is None:
         env_ids = torch.arange(env.scene.num_envs, device="cpu")
@@ -263,11 +264,14 @@ def randomize_rigid_body_inertia(
     if asset_cfg.body_ids == slice(None):
         body_ids = torch.arange(asset.num_bodies, dtype=torch.int, device="cpu")
     else:
-        body_ids = torch.tensor(asset_cfg.body_ids, dtype=torch.int, device="cpu")
+        if isinstance(asset_cfg.body_ids, slice):
+            body_ids = torch.arange(asset.num_bodies, dtype=torch.int, device="cpu")
+        else:
+            body_ids = torch.as_tensor(asset_cfg.body_ids, dtype=torch.int, device="cpu")
     
     # 获取当前的转动惯量 (num_assets, num_bodies, 9)
     # PhysX stores inertia as: [Ixx, Iyy, Izz, Ixy, Ixz, Iyz, 0, 0, 0]
-    inertias = asset.root_physx_view.get_inertias().clone()
+    inertias = asset.root_view.get_inertias().clone()
     
     # 生成随机采样值 - 每个 body 使用统一的采样因子以保持物理合法性 (正定性)
     rand_samples = math_utils.sample_uniform(
@@ -292,7 +296,7 @@ def randomize_rigid_body_inertia(
         raise ValueError(f"Invalid operation: {operation}. Must be 'add', 'scale', or 'abs'.")
     
     # 设置新的转动惯量
-    asset.root_physx_view.set_inertias(inertias, env_ids)
+    asset.root_view.set_inertias(inertias, env_ids)
     
 def reset_root_state_uniform_test(
     env: ManagerBasedEnv,
@@ -315,9 +319,9 @@ def reset_root_state_uniform_test(
     ``(min, max)``. If the dictionary does not contain a key, the position or velocity is set to zero for that axis.
     """
     # extract the used quantities (to enable type-hinting)
-    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    asset: RigidObject | BaseArticulation = env.scene[asset_cfg.name]
     # get default root state
-    root_states = asset.data.default_root_state[env_ids].clone()
+    root_states = asset.data.default_root_state.torch[env_ids].clone()
 
     # poses
     range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
@@ -366,9 +370,9 @@ def reset_root_state_uniform_vel_b(
     ``(min, max)``. If the dictionary does not contain a key, the position or velocity is set to zero for that axis.
     """
     # extract the used quantities (to enable type-hinting)
-    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    asset: RigidObject | BaseArticulation = env.scene[asset_cfg.name]
     # get default root state
-    root_states = asset.data.default_root_state[env_ids].clone()
+    root_states = asset.data.default_root_state.torch[env_ids].clone()
 
     # poses
     range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["x", "y", "z", "roll", "pitch", "yaw"]]
@@ -414,9 +418,9 @@ def additional_root_z_state(
     asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
 ):
     # extract the used quantities (to enable type-hinting)
-    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    asset: RigidObject | BaseArticulation = env.scene[asset_cfg.name]
     # get default root state
-    pose_w = asset.data.root_pose_w[env_ids].clone()
+    pose_w = asset.data.root_pose_w.torch[env_ids].clone()
 
     # poses
     range_list = [pose_range.get(key, (0.0, 0.0)) for key in ["z"]]
@@ -425,7 +429,7 @@ def additional_root_z_state(
     pose_w[:,2] += rand_samples
 
     # velocities
-    vel_w = asset.data.root_vel_w[env_ids].clone()
+    vel_w = asset.data.root_vel_w.torch[env_ids].clone()
     range_list = [velocity_range.get(key, (0.0, 0.0)) for key in ["z"]]
     ranges = torch.tensor(range_list, device=asset.device)
     rand_samples = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], len(env_ids), device=asset.device)
@@ -456,12 +460,12 @@ def apply_external_force_torque_xyz(
         torque_range: 三个轴的力矩范围，格式为 ((tx_min, tx_max), (ty_min, ty_max), (tz_min, tz_max))
     """
     # extract the used quantities (to enable type-hinting)
-    asset: RigidObject | Articulation = env.scene[asset_cfg.name]
+    asset: RigidObject | BaseArticulation = env.scene[asset_cfg.name]
     # resolve environment ids
     if env_ids is None:
         env_ids = torch.arange(env.scene.num_envs, device=asset.device)
     # resolve number of bodies
-    num_bodies = len(asset_cfg.body_ids) if isinstance(asset_cfg.body_ids, list) else asset.num_bodies
+    num_bodies = asset.num_bodies if isinstance(asset_cfg.body_ids, slice) else len(asset_cfg.body_ids)
 
     # 为每个轴单独采样力
     forces_x = math_utils.sample_uniform(force_range[0][0], force_range[0][1], 
@@ -521,7 +525,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
 
         # extract the used quantities (to enable type-hinting)
         self.asset_cfg: SceneEntityCfg = cfg.params["asset_cfg"]
-        self.asset: RigidObject | Articulation = env.scene[self.asset_cfg.name]
+        self.asset: RigidObject | BaseArticulation = env.scene[self.asset_cfg.name]
         # check for valid operation
         if cfg.params["operation"] == "scale":
             if "static_friction_distribution_params" in cfg.params:
@@ -560,13 +564,13 @@ class randomize_joint_parameters_v1(ManagerTermBase):
         if self.asset_cfg.joint_ids == slice(None):
             joint_ids = slice(None)  # for optimization purposes
         else:
-            joint_ids = torch.tensor(self.asset_cfg.joint_ids, dtype=torch.int, device=self.asset.device)
+            joint_ids = torch.as_tensor(self.asset_cfg.joint_ids, dtype=torch.int, device=self.asset.device)
 
         # sample joint properties from the given ranges and set into the physics simulation
         # joint friction coefficient
         if static_friction_distribution_params is not None:
             friction_coeff = _randomize_prop_by_op(
-                self.asset.data.default_joint_friction_coeff.clone(),
+                self.asset.data.default_joint_friction_coeff.torch.clone(),
                 static_friction_distribution_params,
                 env_ids,
                 joint_ids,
@@ -582,13 +586,15 @@ class randomize_joint_parameters_v1(ManagerTermBase):
         else:
             static_friction_coeff = None
 
-        # if isaacsim version is lower than 5.0.0 we can set only the static friction coefficient
-        major_version = int(env.sim.get_version()[0])
-        if major_version >= 5:
+        # Older backends expose only the static friction coefficient.
+        supports_dynamic_friction = hasattr(self.asset.data, "default_joint_dynamic_friction_coeff") and hasattr(
+            self.asset.data, "default_joint_viscous_friction_coeff"
+        )
+        if supports_dynamic_friction:
             # Randomize raw tensors
             if dynamic_friction_distribution_params is not None:
                 dynamic_friction_coeff = _randomize_prop_by_op(
-                    self.asset.data.default_joint_dynamic_friction_coeff.clone(),
+                    self.asset.data.default_joint_dynamic_friction_coeff.torch.clone(),
                     dynamic_friction_distribution_params,
                     env_ids,
                     joint_ids,
@@ -597,7 +603,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
                 )
             elif static_friction_distribution_params is not None:
                 dynamic_friction_coeff = _randomize_prop_by_op(
-                    self.asset.data.default_joint_dynamic_friction_coeff.clone(),
+                    self.asset.data.default_joint_dynamic_friction_coeff.torch.clone(),
                     static_friction_distribution_params,
                     env_ids,
                     joint_ids,
@@ -616,7 +622,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
             
             if viscous_friction_distribution_params is not None:
                 viscous_friction_coeff = _randomize_prop_by_op(
-                    self.asset.data.default_joint_viscous_friction_coeff.clone(),
+                    self.asset.data.default_joint_viscous_friction_coeff.torch.clone(),
                     viscous_friction_distribution_params,
                     env_ids,
                     joint_ids,
@@ -628,7 +634,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
             else:
                 viscous_friction_coeff = None
         else:
-            # For versions < 5.0.0, we do not set these values
+            # For backends without these properties, we do not set these values
             dynamic_friction_coeff = None
             viscous_friction_coeff = None
 
@@ -644,7 +650,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
         # joint armature
         if armature_distribution_params is not None:
             armature = _randomize_prop_by_op(
-                self.asset.data.default_joint_armature.clone(),
+                self.asset.data.default_joint_armature.torch.clone(),
                 armature_distribution_params,
                 env_ids,
                 joint_ids,
@@ -657,7 +663,7 @@ class randomize_joint_parameters_v1(ManagerTermBase):
 
         # joint position limits
         if lower_limit_distribution_params is not None or upper_limit_distribution_params is not None:
-            joint_pos_limits = self.asset.data.default_joint_pos_limits.clone()
+            joint_pos_limits = self.asset.data.default_joint_pos_limits.torch.clone()
             # -- randomize the lower limits
             if lower_limit_distribution_params is not None:
                 joint_pos_limits[..., 0] = _randomize_prop_by_op(

@@ -13,10 +13,13 @@
 """Script to an environment with random action agent."""
 
 """Launch Isaac Sim Simulator first."""
+import os
 import sys
 import argparse
 import math
 import time
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from isaaclab.app import AppLauncher
 
@@ -27,6 +30,7 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
+parser.add_argument("--max_steps", type=int, default=0, help="Stop after this many steps; 0 runs until closed.")
 parser.add_argument("--num_balls", type=int, default=36, help="Number of physics balls to spawn.")
 parser.add_argument("--ball_radius_min", type=float, default=0.03, help="Min ball radius (m).")
 parser.add_argument("--ball_radius_max", type=float, default=0.18, help="Max ball radius (m).")
@@ -195,6 +199,7 @@ def main():
     # reset environment
     env.reset()
     # simulate environment
+    step_count = 0
     while simulation_app.is_running():
         # run everything in inference mode
         with torch.inference_mode():
@@ -202,6 +207,9 @@ def main():
             actions = torch.zeros(env.action_space.shape, device=env.unwrapped.device)
             # apply actions
             env.step(actions)
+        step_count += 1
+        if args_cli.max_steps > 0 and step_count >= args_cli.max_steps:
+            break
 
     # close the simulator
     env.close()

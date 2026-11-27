@@ -76,11 +76,11 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
                 ".*_rear1_joint": 2.0,
                 ".*_front1_joint": 2.0,
             },
-            effort_limit={
+            actuator_effort_limit={
                 ".*_rear1_joint": 40.0,
                 ".*_front1_joint": 40.0,
             },
-            velocity_limit={
+            actuator_velocity_limit={
                 ".*_rear1_joint": 17,
                 ".*_front1_joint": 17,
             },
@@ -105,8 +105,8 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
             damping=0.01,
             armature=0.0001,
             # armature=0,
-            effort_limit=50.0,
-            velocity_limit=300.0,
+            actuator_effort_limit=50.0,
+            actuator_velocity_limit=300.0,
         ),
         "wheel": IdealPDActuatorCfg(
         # "wheel": DiffVelPDActuatorCfg(
@@ -114,8 +114,8 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
             joint_names_expr=[".*_wheel_joint"],
             stiffness=0.0,
             damping=0.2,
-            effort_limit=5.0,
-            velocity_limit=60.0,
+            actuator_effort_limit=5.0,
+            actuator_velocity_limit=60.0,
             # armature=0.001,
             armature=0,
         ),
@@ -128,8 +128,8 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
             # damping=1000.,
             # damping=500.,
             damping=50.,
-            effort_limit=1000.0,
-            velocity_limit=50.0,
+            actuator_effort_limit=1000.0,
+            actuator_velocity_limit=50.0,
             armature=0.0001,
             # armature=0,
         ),
@@ -137,8 +137,8 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
             joint_names_expr=["gimbal_yaw_joint"],
             stiffness=0.0,
             damping=0.5,
-            effort_limit=2.0,
-            velocity_limit=30.0,
+            actuator_effort_limit=2.0,
+            actuator_velocity_limit=30.0,
             armature=0.0001,
         ),
         # "gimbal_pitch": ImplicitActuatorCfg(
@@ -146,8 +146,8 @@ Wheelbipe_V14_2_CFG = ArticulationCfg(
             joint_names_expr=["gimbal_pitch_joint"],
             stiffness=20.0,
             damping=0.5,
-            effort_limit=10.0,
-            velocity_limit=30.0,
+            actuator_effort_limit=10.0,
+            actuator_velocity_limit=30.0,
             armature=0.0001,
         ),
     },
@@ -175,7 +175,7 @@ Wheelbipe_V14_2_M3508_CFG.actuators["wheel"] = M3508ActuatorCfg(
     gear_ratio=268.0 / 17.0,
     gearbox_efficiency=1.0,
     output_stall_torque=5.5,
-    effort_limit=5.5,
-    velocity_limit=63.3734,
+    actuator_effort_limit=5.5,
+    actuator_velocity_limit=63.3734,
     armature=0.001,
 )

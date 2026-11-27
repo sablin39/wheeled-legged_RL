@@ -32,7 +32,7 @@ from isaaclab.utils.buffers import DelayBuffer, CircularBuffer, TimestampedBuffe
 
 from agent_tasks.direct.wheelbipe.wheelbipe_V13.env_cfg import WheelbipeV13FlatEnvCfg
 from agent_tasks.manager.mdp.terrain import TerrainCommandManager
-from agent_tasks.direct.wheelbipe.wheelbipe25_v3.env import Wheelbipe25V3Env
+from agent_tasks.direct.wheelbipe.wheelbipe25_v3.env import Wheelbipe25V3Env, _torch_indices
 
 
 class WheelbipeV13Env(Wheelbipe25V3Env):
@@ -132,7 +132,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
         if torch.any(valid_mask):
             marker_indices[valid_mask] = terrain_key_indices[valid_mask] + 1
 
-        positions = self.robot.data.root_pos_w.clone()
+        positions = self.robot.data.root_pos_w.torch.clone()
         positions[:, 2] += self._terrain_type_marker_height_offset
         marker.set_visibility(True)
         marker.visualize(
@@ -151,7 +151,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
         if manager is None:
             return
 
-        env_ids = self.robot._ALL_INDICES
+        env_ids = _torch_indices(self.robot._ALL_INDICES)
         self._update_axis_aligned_reset_heading_mask(env_ids, use_env_origins=True)
         self._force_resample_commands(env_ids)
         self.height_cmd[env_ids] = self._sample_height_command(env_ids, use_env_origins=True)
@@ -241,7 +241,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return
         manager.sync_envs(
             env_ids_t,
-            root_pos_w=self.robot.data.root_pos_w,
+            root_pos_w=self.robot.data.root_pos_w.torch,
             use_env_origins=use_env_origins,
         )
         self._axis_aligned_reset_heading_mask[env_ids_t] = manager.get_reset_heading_mask(env_ids_t)
@@ -273,7 +273,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return torch.zeros(0, dtype=torch.bool, device=self.device)
         manager.sync_envs(
             env_ids_t,
-            root_pos_w=self.robot.data.root_pos_w,
+            root_pos_w=self.robot.data.root_pos_w.torch,
             use_env_origins=True,
         )
         return manager.get_disable_predefined_reset_air_mask(env_ids_t)
@@ -290,7 +290,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return torch.zeros(0, dtype=torch.bool, device=self.device)
         manager.sync_envs(
             env_ids_t,
-            root_pos_w=self.robot.data.root_pos_w,
+            root_pos_w=self.robot.data.root_pos_w.torch,
             use_env_origins=True,
         )
         return manager.get_disable_predefined_reset_ground_mask(env_ids_t)
@@ -308,7 +308,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return disabled
         manager.sync_envs(
             env_ids_t,
-            root_pos_w=self.robot.data.root_pos_w,
+            root_pos_w=self.robot.data.root_pos_w.torch,
             use_env_origins=True,
         )
         return disabled | manager.get_disable_jump_takeoff_mask(env_ids_t)
@@ -328,7 +328,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return torch.zeros(0, dtype=torch.float, device=self.device)
         manager.sync_envs(
             env_ids_t,
-            root_pos_w=self.robot.data.root_pos_w,
+            root_pos_w=self.robot.data.root_pos_w.torch,
             use_env_origins=use_env_origins,
         )
         return manager.sample_height(env_ids_t)
@@ -339,7 +339,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
         if manager is None or resample_env_ids is None or len(resample_env_ids) == 0:
             return resample_env_ids
 
-        manager.sync_envs(resample_env_ids, root_pos_w=self.robot.data.root_pos_w)
+        manager.sync_envs(resample_env_ids, root_pos_w=self.robot.data.root_pos_w.torch)
         manager.resample_command_overrides(resample_env_ids)
         self._disable_terrain_special_modes(resample_env_ids)
         return resample_env_ids
@@ -350,7 +350,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             return
 
         changed_env_ids = manager.sync_envs(
-            self.robot._ALL_INDICES, root_pos_w=self.robot.data.root_pos_w
+            _torch_indices(self.robot._ALL_INDICES), root_pos_w=self.robot.data.root_pos_w.torch
         )
         if resample_on_switch and changed_env_ids.numel() > 0:
             self._force_resample_commands(changed_env_ids)
@@ -358,7 +358,7 @@ class WheelbipeV13Env(Wheelbipe25V3Env):
             self.height_cmd[changed_env_ids] = self._sample_height_command(changed_env_ids)
             manager.resample_command_overrides(changed_env_ids)
 
-        self._disable_terrain_special_modes(self.robot._ALL_INDICES)
+        self._disable_terrain_special_modes(_torch_indices(self.robot._ALL_INDICES))
         manager.apply_command_overrides(
             self.command,
             is_heading_env=getattr(self.command_generator, "is_heading_env", None),

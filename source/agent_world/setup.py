@@ -1,5 +1,5 @@
 """Installation script for the 'agent_world' python package."""
-from setuptools import setup
+from setuptools import find_packages, setup
 
 # Minimum dependencies required prior to installation
 INSTALL_REQUIRES = [
@@ -10,7 +10,7 @@ INSTALL_REQUIRES = [
 # Installation operation
 setup(
     name="agent_world",
-    packages=["agent_world"],
+    packages=find_packages(),
     author="zzr",
     maintainer="zzr",
     url="",
@@ -20,13 +20,11 @@ setup(
     install_requires=INSTALL_REQUIRES,
     license="MIT",
     include_package_data=True,
-    python_requires=">=3.10,<3.12",
+    python_requires=">=3.12,<3.13",
     classifiers=[
         "Natural Language :: English",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
-        "Isaac Sim :: 4.5.0",
-        "Isaac Sim :: 5.1.0",
+        "Programming Language :: Python :: 3.12",
+        "Isaac Sim :: 6.2.0",
     ],
     zip_safe=False,
 )

@@ -647,7 +647,7 @@ def _make_v14_body_height_scanner_cfg() -> RayCasterCfg:
     """Create the default V14 body raycaster cfg when a parent config disabled it."""
 
     return RayCasterCfg(
-        prim_path="/World/envs/env_.*/Robot/base_link",
+        prim_path="{ENV_REGEX_NS}/Robot/base_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 5.0)),
         ray_alignment="yaw",
         pattern_cfg=patterns.GridPatternCfg(
@@ -731,10 +731,10 @@ def _enable_v14_wheel_height_scanners(cfg) -> None:
     base_scanner.debug_vis = False
 
     right_scanner = copy.deepcopy(base_scanner)
-    right_scanner.prim_path = "/World/envs/env_.*/Robot/right_wheel_link"
+    right_scanner.prim_path = "{ENV_REGEX_NS}/Robot/right_wheel_link"
 
     left_scanner = copy.deepcopy(base_scanner)
-    left_scanner.prim_path = "/World/envs/env_.*/Robot/left_wheel_link"
+    left_scanner.prim_path = "{ENV_REGEX_NS}/Robot/left_wheel_link"
 
     cfg.right_wheel_height_scanner = right_scanner
     cfg.left_wheel_height_scanner = left_scanner

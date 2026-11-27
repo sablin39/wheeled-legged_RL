@@ -20,9 +20,8 @@ import time
 import torch
 from collections import deque
 
-import rsl_rl
 from rsl_rl.runners import OnPolicyRunner
-from rsl_rl.utils import store_code_state
+from rsl_rl.utils.logger import Logger
 
 from agent_rl.rsl_rl.env import VecEnv
 from agent_rl.rsl_rl.algorithms import PPOHIM
@@ -46,7 +45,17 @@ class OnPolicyHIMRunner(OnPolicyRunner):
 
         # check if multi-gpu is enabled
         self._configure_multi_gpu()
-        
+        self.logger = Logger(
+            log_dir=log_dir,
+            cfg=self.cfg,
+            env_cfg=self.env.cfg,
+            num_envs=self.env.num_envs,
+            is_distributed=self.is_distributed,
+            gpu_world_size=self.gpu_world_size,
+            gpu_global_rank=self.gpu_global_rank,
+            device=self.device,
+        )
+
         # Determine observation dimensions
         if self.env.num_privileged_obs is not None:
             num_critic_obs = self.env.num_privileged_obs
@@ -91,36 +100,13 @@ class OnPolicyHIMRunner(OnPolicyRunner):
         # Logging
         self.log_dir = log_dir
         self.writer = None
-        self.tot_timesteps = 0
-        self.tot_time = 0
         self.current_learning_iteration = 0
-        self.git_status_repos = [rsl_rl.__file__]
 
         # _, _ = self.env.reset() we call this in wrapper
     
     def learn(self, num_learning_iterations, init_at_random_ep_len=False):
-        # initialize writer
-        if self.log_dir is not None and self.writer is None and not self.disable_logs:
-            # Launch either Tensorboard or Neptune & Tensorboard summary writer(s), default: Tensorboard.
-            self.logger_type = self.cfg.get("logger", "tensorboard")
-            self.logger_type = self.logger_type.lower()
-
-            if self.logger_type == "neptune":
-                from rsl_rl.utils.neptune_utils import NeptuneSummaryWriter
-
-                self.writer = NeptuneSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
-                self.writer.log_config(self.env.cfg, self.cfg, self.alg_cfg, self.policy_cfg)
-            elif self.logger_type == "wandb":
-                from agent_rl.rsl_rl.utils.wandb_utils import WandbSummaryWriterExt as WandbSummaryWriter
-
-                self.writer = WandbSummaryWriter(log_dir=self.log_dir, flush_secs=10, cfg=self.cfg)
-                self.writer.log_config(self.env.cfg, self.cfg, self.alg_cfg, self.policy_cfg)
-            elif self.logger_type == "tensorboard":
-                from torch.utils.tensorboard import SummaryWriter
-
-                self.writer = SummaryWriter(log_dir=self.log_dir, flush_secs=10)
-            else:
-                raise ValueError("Logger type not found. Please choose 'neptune', 'wandb' or 'tensorboard'.")
+        self.logger.init_logging_writer()
+        self.writer = self.logger.writer
         
         # randomize initial episode lengths (for exploration)
         if init_at_random_ep_len:
@@ -161,7 +147,8 @@ class OnPolicyHIMRunner(OnPolicyRunner):
                     next_critic_obs[termination_ids] = termination_privileged_obs.clone().detach()
 
                     self.alg.process_env_step(rewards, dones, extras, next_critic_obs)
-                    
+                    self.logger.process_env_step(rewards, dones, extras)
+
                     if self.log_dir is not None:
                         # Book keeping
                         if 'episode' in extras:
@@ -196,7 +183,17 @@ class OnPolicyHIMRunner(OnPolicyRunner):
             # Logging info and save checkpoint
             if self.log_dir is not None and not self.disable_logs:
                 # Log information
-                self.log(locals())
+                self.logger.log(
+                    it=it,
+                    start_it=start_iter,
+                    total_it=tot_iter,
+                    collect_time=collection_time,
+                    learn_time=learn_time,
+                    loss_dict=loss_dict,
+                    learning_rate=self.alg.learning_rate,
+                    action_std=self.alg.policy.action_std,
+                    rnd_weight=None,
+                )
                 # Save model
                 if len(rewbuffer) > max(0.5 * rewbuffer.maxlen, 1):
                     cur_score = statistics.mean(rewbuffer)
@@ -210,19 +207,12 @@ class OnPolicyHIMRunner(OnPolicyRunner):
 
             # Clear episode infos
             ep_infos.clear()
-            # Save code state
-            if it == start_iter and not self.disable_logs:
-                # obtain all the diff files
-                git_file_paths = store_code_state(self.log_dir, self.git_status_repos)
-                # if possible store them to wandb
-                if self.logger_type in ["wandb", "neptune"] and git_file_paths:
-                    for path in git_file_paths:
-                        self.writer.save_file(path)
 
         # Save the final model after training
         if self.log_dir is not None and not self.disable_logs:
             self.save(os.path.join(self.log_dir, f"model_{self.current_learning_iteration}.pt"),
                       infos={'score': cur_score})
+        self.logger.stop_logging_writer()
 
     def save(self, path, infos=None, is_best=False):
         torch.save({
@@ -233,9 +223,9 @@ class OnPolicyHIMRunner(OnPolicyRunner):
             'infos': infos,
             }, path)
         
-        # Upload model to external logging service 
-        if self.logger_type in ["neptune", "wandb"] and not self.disable_logs and is_best:
-            self.writer.save_model(path, self.current_learning_iteration)
+        # Upload model to external logging service
+        if is_best:
+            self.logger.save_model(path, self.current_learning_iteration)
 
     def load(self, path: str, load_optimizer: bool = False, load_iteration: bool = False):
         loaded_dict = torch.load(path, weights_only=False, map_location=self.device)

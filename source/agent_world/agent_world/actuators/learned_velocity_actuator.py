@@ -164,9 +164,9 @@ class LearnedVelocityActuator(IdealPDActuator):
             raise RuntimeError("Loaded model does not expose a 'forward' method.")
 
         # Clamp to effort limits
-        effort_limit = getattr(self.cfg, "effort_limit", None)
-        if effort_limit is not None:
-            effort = torch.clamp(effort, -effort_limit, effort_limit)
+        actuator_effort_limit = getattr(self.cfg, "actuator_effort_limit", None)
+        if actuator_effort_limit is not None:
+            effort = torch.clamp(effort, -actuator_effort_limit, actuator_effort_limit)
 
         # Optional: exponential moving average smoothing
         smoothing = getattr(self.cfg, "effort_smoothing", 0.0)

@@ -477,9 +477,9 @@ class WheelbipeV14FlatEnvCfg(Wheelbipe25v3FlatEnvCfg):
     curriculum = None
     play_keep_done_reset = True
     # reset_heading_axis_aligned_only = True
-    robot_cfg: ArticulationCfg = Wheelbipe_V14_2_CFG.replace(prim_path="/World/envs/env_.*/Robot").copy()
-    # robot_cfg: ArticulationCfg = Wheelbipe_V14_No_Gimbal_CFG.replace(prim_path="/World/envs/env_.*/Robot").copy()
-    # robot_cfg = Wheelbipe_V14_2_NG_CFG.replace(prim_path="/World/envs/env_.*/Robot").copy()
+    robot_cfg: ArticulationCfg = Wheelbipe_V14_2_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot").copy()
+    # robot_cfg: ArticulationCfg = Wheelbipe_V14_No_Gimbal_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot").copy()
+    # robot_cfg = Wheelbipe_V14_2_NG_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot").copy()
 
     legs_act_name = robot_cfg.actuators["legs_act"].joint_names_expr
     legs_inact_name = robot_cfg.actuators["legs_inact"].joint_names_expr
@@ -1254,7 +1254,7 @@ class WheelbipeV14FlatEnvCfg_v2(WheelbipeV14FlatEnvCfg):
         self.robot_cfg = copy.deepcopy(self.robot_cfg)
         gimbal_yaw_actuator = self.robot_cfg.actuators.get("gimbal_yaw", None)
         if gimbal_yaw_actuator is not None:
-            gimbal_yaw_actuator.effort_limit = float(self.gimbal_heading_control_cfg.get("max_effort", 5.0))
+            gimbal_yaw_actuator.actuator_effort_limit = float(self.gimbal_heading_control_cfg.get("max_effort", 5.0))
         self.commands.special_modes['spin_low'].iteration_start = 0
         self.commands.special_modes['spin_low'].rel_envs = 0.1
         self.commands.special_modes['spin_mid'].iteration_start = 0

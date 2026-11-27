@@ -24,6 +24,7 @@ from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
 from isaaclab.utils.math import euler_xyz_from_quat, wrap_to_pi
 
 from agent_tasks.direct.wheelbipe.wheelbipe_V13.env import WheelbipeV13Env
+from agent_tasks.direct.wheelbipe.wheelbipe25_v3.env import _torch_indices
 from agent_tasks.direct.wheelbipe.wheelbipe_V14.cfg_utils import V14_ROUGH_HEIGHT_OFFSET_CURRICULUM_DEFAULT_CFG
 from agent_tasks.direct.wheelbipe.wheelbipe_V14.env_cfg import WheelbipeV14FlatEnvCfg
 from scripts.utils.velocity_trace_html import build_reward_signs, build_velocity_trace_html
@@ -87,7 +88,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
         self._mean_total_reward: float | None = None
         self._rough_height_offset_curriculum_last_level = -1
         self._rough_height_offset_curriculum_last_iteration = -1
-        self._apply_rough_height_offset_curriculum(self.robot._ALL_INDICES, force=True)
+        self._apply_rough_height_offset_curriculum(_torch_indices(self.robot._ALL_INDICES), force=True)
 
         self._wheel_link_idx, _ = self.robot.find_bodies(".*_wheel_link")
         self._gimbal_yaw_link_idx, _ = self.robot.find_bodies("gimbal_yaw_link")
@@ -203,7 +204,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
         self._gimbal_yaw_actuator_default_damping = None
         self._capture_gimbal_yaw_actuator_gains()
         self._validate_v14_bookkeeping()
-        self._reset_gimbal_joints(self.robot._ALL_INDICES)
+        self._reset_gimbal_joints(_torch_indices(self.robot._ALL_INDICES))
         self._velocity_trace_initialized = False
         self._velocity_trace_selected_env_id: int | None = None
         self._velocity_trace_last_sample_time = -1.0e9
@@ -417,7 +418,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
     def _get_velocity_trace_terrain_name(self, env_id: int) -> str:
         manager = self._get_terrain_task_manager()
         if manager is not None and manager.enabled:
-            masks = manager.get_task_masks(self.robot.data.root_pos_w)
+            masks = manager.get_task_masks(self.robot.data.root_pos_w.torch)
             for name, mask in masks.items():
                 if bool(mask[env_id].item()):
                     return str(name)
@@ -481,7 +482,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
             relative_obs_height = obs_height
         else:
             relative_obs_height = obs_height - self.ground_z_est
-        wheel_height_w = self.robot.data.body_pos_w[:, self._wheel_link_idx, 2]
+        wheel_height_w = self.robot.data.body_pos_w.torch[:, self._wheel_link_idx, 2]
         height_reward_ref = self._get_height_reward_reference_height(relative_obs_height, wheel_height_w)
         reward_terms = getattr(self, "_last_reward_terms", {}) or {}
         total_reward = getattr(self, "_last_total_reward", None)
@@ -493,9 +494,9 @@ class WheelbipeV14Env(WheelbipeV13Env):
             "cmd_x": float(self.command[env_id, 0].item()),
             "cmd_y": float(self.command[env_id, 1].item()),
             "cmd_yaw": float(self.command[env_id, 2].item()),
-            "vel_x_b": float(self.robot.data.root_lin_vel_b[env_id, 0].item()),
-            "vel_y_b": float(self.robot.data.root_lin_vel_b[env_id, 1].item()),
-            "yaw_rate_b": float(self.robot.data.root_ang_vel_b[env_id, 2].item()),
+            "vel_x_b": float(self.robot.data.root_lin_vel_b.torch[env_id, 0].item()),
+            "vel_y_b": float(self.robot.data.root_lin_vel_b.torch[env_id, 1].item()),
+            "yaw_rate_b": float(self.robot.data.root_ang_vel_b.torch[env_id, 2].item()),
             "height_cmd": float(effective_height_cmd[env_id].item()) if hasattr(self, "height_cmd") else 0.0,
             "height_obs": float(obs_height[env_id].item()),
             "height_relative": float(relative_obs_height[env_id].item()),
@@ -562,7 +563,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
         margin = max(float(cfg["margin"]), 0.0)
         half_x = max(half_x - margin, 0.0)
         half_y = max(half_y - margin, 0.0)
-        root_pos_w = self.robot.data.root_pos_w
+        root_pos_w = self.robot.data.root_pos_w.torch
         return (torch.abs(root_pos_w[:, 0]) > half_x) | (torch.abs(root_pos_w[:, 1]) > half_y)
 
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
@@ -697,7 +698,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
             "_gimbal_spin_translate_active",
             torch.zeros(self.num_envs, dtype=torch.bool, device=self.device),
         )
-        positions = self.robot.data.root_pos_w.clone()
+        positions = self.robot.data.root_pos_w.torch.clone()
         positions[:, 2] += float(getattr(self.cfg, "play_gimbal_spin_translate_marker_height", 0.85))
         positions[~active, 2] = -1000.0
         marker_indices = active.to(dtype=torch.long)
@@ -810,7 +811,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
                 self.device,
             )
         else:
-            self._gimbal_heading_target_w[env_ids] = self.robot.data.heading_w[env_ids]
+            self._gimbal_heading_target_w[env_ids] = self.robot.data.heading_w.torch[env_ids]
         self._gimbal_heading_target_w[env_ids] = wrap_to_pi(self._gimbal_heading_target_w[env_ids])
         if hasattr(self, "_gimbal_heading_target_initialized"):
             self._gimbal_heading_target_initialized[env_ids] = True
@@ -892,16 +893,16 @@ class WheelbipeV14Env(WheelbipeV13Env):
 
     def _get_gimbal_yaw_link_heading_w(self) -> torch.Tensor:
         if len(self._gimbal_yaw_link_idx) > 0:
-            _, _, yaw = euler_xyz_from_quat(self.robot.data.body_quat_w[:, self._gimbal_yaw_link_idx[0]])
+            _, _, yaw = euler_xyz_from_quat(self.robot.data.body_quat_w.torch[:, self._gimbal_yaw_link_idx[0]])
             return wrap_to_pi(yaw)
-        return self.robot.data.heading_w
+        return self.robot.data.heading_w.torch
 
     def _get_gimbal_yaw_link_ang_vel_z_w(self) -> torch.Tensor:
         if len(self._gimbal_yaw_link_idx) > 0 and hasattr(self.robot.data, "body_ang_vel_w"):
-            return self.robot.data.body_ang_vel_w[:, self._gimbal_yaw_link_idx[0], 2]
+            return self.robot.data.body_ang_vel_w.torch[:, self._gimbal_yaw_link_idx[0], 2]
         if hasattr(self.robot.data, "root_ang_vel_w"):
-            return self.robot.data.root_ang_vel_w[:, 2]
-        return self.robot.data.root_ang_vel_b[:, 2]
+            return self.robot.data.root_ang_vel_w.torch[:, 2]
+        return self.robot.data.root_ang_vel_b.torch[:, 2]
 
     def _apply_gimbal_heading_pd(self, env_ids: torch.Tensor) -> None:
         if not self._is_gimbal_heading_control_enabled() or env_ids.numel() == 0:
@@ -979,7 +980,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
         yaw_angle = self._get_gimbal_yaw_joint_angle_wrapped()
         cos_yaw = torch.cos(yaw_angle)
         sin_yaw = torch.sin(yaw_angle)
-        vel_b = self.robot.data.root_lin_vel_b[:, :2]
+        vel_b = self.robot.data.root_lin_vel_b.torch[:, :2]
         vel_yaw = torch.zeros_like(vel_b)
         vel_yaw[:, 0] = cos_yaw * vel_b[:, 0] + sin_yaw * vel_b[:, 1]
         vel_yaw[:, 1] = -sin_yaw * vel_b[:, 0] + cos_yaw * vel_b[:, 1]
@@ -1121,7 +1122,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
             if reset_with_heading_control:
                 self._sample_gimbal_heading_targets(env_ids_t)
                 yaw_joint_pos = wrap_to_pi(
-                    self._gimbal_heading_target_w[env_ids_t] - self.robot.data.heading_w[env_ids_t]
+                    self._gimbal_heading_target_w[env_ids_t] - self.robot.data.heading_w.torch[env_ids_t]
                 ).unsqueeze(-1)
                 yaw_joint_vel = torch.zeros_like(yaw_joint_pos)
             else:
@@ -1205,7 +1206,7 @@ class WheelbipeV14Env(WheelbipeV13Env):
     def _apply_action(self) -> None:
         super()._apply_action()
         self._apply_gimbal_spin_translate_command()
-        self._apply_gimbal_targets(self.robot._ALL_INDICES)
+        self._apply_gimbal_targets(_torch_indices(self.robot._ALL_INDICES))
         self._update_gimbal_spin_translate_marker()
 
     def _custom_reset_random(self, env_ids):

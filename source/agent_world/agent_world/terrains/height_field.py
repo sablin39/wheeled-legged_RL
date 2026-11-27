@@ -31,6 +31,11 @@ def discretize_size_to_pixels(size: float, scale: float) -> int:
     return int(np.round(size / scale))
 
 
+def _height_field_with_origin(height_field: np.ndarray, cfg: SubTerrainBaseCfg) -> tuple[np.ndarray, np.ndarray]:
+    origin = np.asarray([0.5 * cfg.size[0], 0.5 * cfg.size[1], 0.0], dtype=float)
+    return height_field, origin
+
+
 def _resolve_fixed_or_difficulty_value(
     fixed_value: float | None,
     value_range: tuple[float, float] | None,
@@ -196,7 +201,7 @@ def _resolve_height_offset_curriculum(
 
 
 @height_field_to_mesh
-def import_custom_npy_terrain(difficulty: float, cfg: "HfCustomNpyTerrainCfg") -> np.ndarray:
+def import_custom_npy_terrain(difficulty: float, cfg: "HfCustomNpyTerrainCfg") -> tuple[np.ndarray, np.ndarray]:
     """Load a custom height field from an NPY file."""
 
     del difficulty
@@ -216,7 +221,7 @@ def import_custom_npy_terrain(difficulty: float, cfg: "HfCustomNpyTerrainCfg") -
     y_dst = np.linspace(0.0, 1.0, length_pixels)
     height_field_resized = interp_func(x_dst, y_dst)
 
-    return np.rint(height_field_resized / cfg.vertical_scale).astype(np.int16)
+    return _height_field_with_origin(np.rint(height_field_resized / cfg.vertical_scale).astype(np.int16), cfg)
 
 
 @configclass
@@ -327,7 +332,7 @@ def _resolve_grid_bars_params(
 
 
 @height_field_to_mesh
-def grid_bars_terrain(difficulty: float, cfg: "HfCustomGridBarsTerrainCfg") -> np.ndarray:
+def grid_bars_terrain(difficulty: float, cfg: "HfCustomGridBarsTerrainCfg") -> tuple[np.ndarray, np.ndarray]:
     """Generate a centered hash/grid terrain made from horizontal and vertical rectangular bars."""
 
     num_horizontal, num_vertical, bar_width, bar_height = _resolve_grid_bars_params(difficulty, cfg)
@@ -379,7 +384,7 @@ def grid_bars_terrain(difficulty: float, cfg: "HfCustomGridBarsTerrainCfg") -> n
             hf_raw[np.ix_(x_mask, y_bar_inside)], bar_height_pixels
         )
 
-    return np.rint(hf_raw).astype(np.int16)
+    return _height_field_with_origin(np.rint(hf_raw).astype(np.int16), cfg)
 
 
 @configclass
@@ -671,7 +676,7 @@ class MeshCustomSplitGridBarsTerrainCfg(MeshCustomGridBarsTerrainCfg):
 @height_field_to_mesh
 def cliff_inverted_pyramid_stairs_terrain(
     difficulty: float, cfg: "HfCliffInvertedPyramidStairsTerrainCfg"
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     """Generate an inverted pyramid stairs terrain elevated above the surrounding border."""
 
     step_height = cfg.step_height_range[0] + difficulty * (cfg.step_height_range[1] - cfg.step_height_range[0])
@@ -708,7 +713,7 @@ def cliff_inverted_pyramid_stairs_terrain(
         current_step_height += step_height_pixels
         hf_raw[start_x:stop_x, start_y:stop_y] = height_offset_pixels + current_step_height
 
-    return np.rint(hf_raw).astype(np.int16)
+    return _height_field_with_origin(np.rint(hf_raw).astype(np.int16), cfg)
 
 
 @configclass
@@ -742,7 +747,7 @@ class HfCliffInvertedPyramidStairsTerrainCfg(HfTerrainBaseCfg):
 @height_field_to_mesh
 def raised_inverted_pyramid_sloped_terrain(
     difficulty: float, cfg: "HfCustomRaisedInvertedPyramidSlopedTerrainCfg"
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
     """Generate a raised inverted pyramid terrain."""
 
     raised_height = _resolve_fixed_or_difficulty_value(
@@ -799,7 +804,7 @@ def raised_inverted_pyramid_sloped_terrain(
     inner_hf = np.clip(inner_hf, min(0, z_pf), max(0, z_pf))
 
     hf_raw[start_x:stop_x, start_y:stop_y] = raised_height_pixels + inner_hf
-    return np.rint(hf_raw).astype(np.int16)
+    return _height_field_with_origin(np.rint(hf_raw).astype(np.int16), cfg)
 
 
 @configclass
@@ -831,7 +836,7 @@ class HfCustomRaisedInvertedPyramidSlopedTerrainCfg(HfTerrainBaseCfg):
 
 
 @height_field_to_mesh
-def directional_wave_terrain(difficulty: float, cfg: "HfCustomDirectionalWaveTerrainCfg") -> np.ndarray:
+def directional_wave_terrain(difficulty: float, cfg: "HfCustomDirectionalWaveTerrainCfg") -> tuple[np.ndarray, np.ndarray]:
     """Generate a sinusoidal terrain profile along a single axis."""
 
     del difficulty
@@ -856,7 +861,7 @@ def directional_wave_terrain(difficulty: float, cfg: "HfCustomDirectionalWaveTer
     else:
         raise ValueError(f"Unknown axis '{cfg.axis}'. Must be 'x' or 'y'.")
 
-    return np.rint(hf_raw).astype(np.int16)
+    return _height_field_with_origin(np.rint(hf_raw).astype(np.int16), cfg)
 
 
 @configclass
@@ -879,7 +884,7 @@ class HfCustomDirectionalWaveTerrainCfg(HfTerrainBaseCfg):
 
 
 @height_field_to_mesh
-def truncated_sloped_terrain(difficulty: float, cfg: "HfCustomTruncatedSlopedTerrainCfg") -> np.ndarray:
+def truncated_sloped_terrain(difficulty: float, cfg: "HfCustomTruncatedSlopedTerrainCfg") -> tuple[np.ndarray, np.ndarray]:
     """Generate one or more truncated single-axis ramps."""
 
     if cfg.num_ramps <= 0:
@@ -945,7 +950,7 @@ def truncated_sloped_terrain(difficulty: float, cfg: "HfCustomTruncatedSlopedTer
     else:
         raise ValueError(f"Unknown axis '{cfg.axis}'. Must be 'x' or 'y'.")
 
-    return np.rint(hf_raw).astype(np.int16)
+    return _height_field_with_origin(np.rint(hf_raw).astype(np.int16), cfg)
 
 
 @configclass

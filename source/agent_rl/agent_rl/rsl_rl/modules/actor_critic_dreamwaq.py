@@ -17,12 +17,11 @@ import itertools
 import torch
 import torch.nn as nn
 from torch.distributions import Normal
-from rsl_rl.modules import ActorCritic
 
 from agent_rl.rsl_rl.modules.nn import MLP
 
 
-class ActorCriticDreamWaq(ActorCritic):
+class ActorCriticDreamWaq(nn.Module):
     def __init__(
         self,
         num_actor_obs,
@@ -104,7 +103,7 @@ class ActorCriticDreamWaq(ActorCritic):
             raise ValueError(f"Unknown standard deviation type: {self.noise_std_type}. Should be 'scalar' or 'log'")
 
         self.distribution = None
-        self.last_code_vel: torch.Tensor | None = None
+        self.register_buffer("last_code_vel", None, persistent=False)
         self.last_adaboot_alpha: torch.Tensor | None = None
         self.adaboot_p_boot: torch.Tensor | float | None = None
         Normal.set_default_validate_args(False)

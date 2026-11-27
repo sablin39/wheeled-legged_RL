@@ -3,10 +3,10 @@ try:
 except ModuleNotFoundError:
     raise ModuleNotFoundError("Wandb is required to log to Weights and Biases.")
 
-from rsl_rl.utils.wandb_utils import WandbSummaryWriter
+from rsl_rl.utils.wandb_log_writer import WandbLogWriter
 
 
-class WandbSummaryWriterExt(WandbSummaryWriter):
+class WandbSummaryWriterExt(WandbLogWriter):
 
     def save_model(self, model_path, iter):
         super().save_model(model_path, iter)

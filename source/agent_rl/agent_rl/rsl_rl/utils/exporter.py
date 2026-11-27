@@ -39,7 +39,7 @@ def export_policy_as_onnx(
     os.makedirs(path, exist_ok=True)
     # copy policy parameters
     if hasattr(policy, "actor"):
-        actor = copy.deepcopy(policy.actor).to(device)
+        actor = copy.deepcopy(policy.actor).to(device).eval()
     else:
         raise ValueError("Policy does not have an actor/student module.")
     obs_dict = {k: v[:1].to(device) for k, v in obs_dict.items()}
@@ -50,7 +50,7 @@ def export_policy_as_onnx(
         (obs_dict, {}),
         os.path.join(path, filename),
         export_params=True,
-        opset_version=11,
+        opset_version=18,
         # do_constant_folding=False,
         verbose=verbose,
         input_names=list(obs_dict.keys()),

@@ -154,3 +154,90 @@ def update_rsl_rl_cfg(agent_cfg: RslRlOnPolicyRunnerCfg, args_cli: argparse.Name
 
     apply_cmoe_cli_overrides(agent_cfg, args_cli)
     return agent_cfg
+
+
+def apply_legacy_agent_cfg(agent_cfg, checkpoint_path: str):
+    """Restore model architecture metadata for a legacy RSL-RL checkpoint when available."""
+    from dataclasses import MISSING
+    from pathlib import Path
+
+    import torch
+    import yaml
+    from isaaclab_rl.rsl_rl import RslRlMLPModelCfg
+
+    params_path = Path(checkpoint_path).resolve().parent / "params" / "agent.yaml"
+    if not params_path.is_file():
+        return agent_cfg
+    checkpoint = torch.load(checkpoint_path, weights_only=False, map_location="cpu")
+    if "model_state_dict" not in checkpoint:
+        return agent_cfg
+    with params_path.open(encoding="utf-8") as stream:
+        saved_cfg = yaml.safe_load(stream)
+    policy_cfg = saved_cfg.get("policy")
+    if not isinstance(policy_cfg, dict):
+        return agent_cfg
+
+    normalize = bool(saved_cfg.get("empirical_normalization", False))
+    common = {
+        "activation": policy_cfg["activation"],
+        "obs_normalization": normalize,
+        "init_noise_std": policy_cfg["init_noise_std"],
+        "noise_std_type": policy_cfg["noise_std_type"],
+    }
+    agent_cfg.actor = RslRlMLPModelCfg(
+        hidden_dims=policy_cfg["actor_hidden_dims"],
+        stochastic=True,
+        **common,
+    )
+    agent_cfg.critic = RslRlMLPModelCfg(
+        hidden_dims=policy_cfg["critic_hidden_dims"],
+        stochastic=False,
+        **common,
+    )
+    agent_cfg.policy = MISSING
+    return agent_cfg
+
+
+def map_legacy_rsl_rl_state(state_dict: dict, prefix: str) -> dict:
+    """Convert an RSL-RL 3.x actor or critic state dict to the 5.x model layout."""
+    mapped = {}
+    for key, value in state_dict.items():
+        if key.startswith(f"{prefix}."):
+            suffix = key[len(prefix) + 1 :]
+            if suffix and suffix[0].isdigit():
+                mapped[f"mlp.{suffix}"] = value
+        if prefix == "actor" and key == "std":
+            mapped["distribution.std_param"] = value
+        elif prefix == "actor" and key == "log_std":
+            mapped["distribution.log_std_param"] = value
+    return mapped
+
+
+def load_runner_checkpoint(runner, checkpoint_path: str, *, resume: bool = False, device: str | None = None):
+    """Load native RSL-RL 5.x checkpoints and the project's legacy checkpoint formats."""
+    import inspect
+
+    import torch
+    from rsl_rl.runners import OnPolicyRunner
+
+    if type(runner) is OnPolicyRunner:
+        loaded_dict = torch.load(checkpoint_path, weights_only=False, map_location=device or runner.device)
+        if "actor_state_dict" in loaded_dict:
+            if resume:
+                return runner.load(checkpoint_path, map_location=device)
+            load_cfg = {"actor": True, "critic": True, "optimizer": False, "iteration": False, "rnd": True}
+            return runner.load(checkpoint_path, load_cfg=load_cfg, map_location=device)
+        if "model_state_dict" not in loaded_dict:
+            raise KeyError(f"Unsupported checkpoint format: {checkpoint_path}")
+        state_dict = loaded_dict["model_state_dict"]
+        runner.alg._raw_actor.load_state_dict(map_legacy_rsl_rl_state(state_dict, "actor"), strict=True)
+        runner.alg._raw_critic.load_state_dict(map_legacy_rsl_rl_state(state_dict, "critic"), strict=True)
+        if resume:
+            runner.alg.optimizer.load_state_dict(loaded_dict["optimizer_state_dict"])
+            runner.current_learning_iteration = loaded_dict.get("iter", 0)
+        return loaded_dict.get("infos")
+
+    kwargs = {"load_optimizer": resume}
+    if resume and "load_iteration" in inspect.signature(runner.load).parameters:
+        kwargs["load_iteration"] = True
+    return runner.load(checkpoint_path, **kwargs)

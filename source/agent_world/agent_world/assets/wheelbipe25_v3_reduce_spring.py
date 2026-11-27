@@ -67,11 +67,11 @@ Wheelbipe25_v3_reduce_spring_CFG = ArticulationCfg(
                 ".*_rear1_joint": 0.5,
                 ".*_front1_joint": 0.5,
             },
-            # effort_limit={
+            # actuator_effort_limit={
             #     ".*_rear1_joint": 100.,
             #     ".*_front1_joint": 100.,
             # },
-            # velocity_limit={
+            # actuator_velocity_limit={
             #     ".*_rear1_joint": 20.,
             #     ".*_front1_joint": 20.,
             # },
@@ -93,8 +93,8 @@ Wheelbipe25_v3_reduce_spring_CFG = ArticulationCfg(
             ],
             stiffness=0.0,
             damping=0.01,
-            # effort_limit=20.,
-            # velocity_limit=50.,
+            # actuator_effort_limit=20.,
+            # actuator_velocity_limit=50.,
             # armature=0.01,
         ),
     },

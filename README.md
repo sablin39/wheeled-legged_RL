@@ -28,11 +28,23 @@
 
 | 环境 | 版本 |
 | --- | --- |
-| Ubuntu 22.04 | Isaac Sim 4.5 / Isaac Lab 2.1.0 |
-| Ubuntu 24.04 | Isaac Sim 5.1 / Isaac Lab 2.3.x |
-| Python | 3.11 |
-| PyTorch | 2.7.0+cu128 |
-| CUDA | 12.8 |
+| Ubuntu 24.04（推荐） | Isaac Sim 6.2.0 / Isaac Lab 3.0.0 |
+| Ubuntu 22.04（上游已弃用，未来版本将移除） | Isaac Sim 6.2.0 / Isaac Lab 3.0.0 |
+| Python | 3.12 |
+| PyTorch | 2.11.0+cu130 |
+| RSL-RL | 5.5.1 |
+| CUDA | 13.0（驱动支持即可，无需单独安装 Toolkit） |
+
+### 执行器执行路径（兼容性要求）
+
+本项目在 `wheelbipe25_v3/env_cfg.py` 中显式设置 `use_newton_actuators=False`。Isaac Lab 3.0 默认启用 Newton-native 执行器；这里的“native”指执行器的计算路径，不代表必须切换到 Newton 物理后端，当前仍使用 PhysX。
+
+- **Legacy Lab 执行路径（本项目）**：由 Isaac Lab 的 `IdealPDActuator` 在 Python/Torch 中计算 PD 力矩和限幅，与现有预训练权重的训练时行为一致。
+- **Newton-native 执行路径（上游默认）**：通过 USD `NewtonActuator` 描述和 Newton 适配器计算命令。它可能降低并行执行开销，也是上游未来的标准路径，但不能假设当前机器人及预训练策略与 Lab 路径行为等价；运行时增益随机化也需要单独验证。
+
+同一预训练权重和固定 0.5 m/s 前进指令的对照实验中，Legacy Lab 路径平均滑移速度为 **0.0398 m/s**，Newton-native 路径为 **0.6802 m/s**，后者会导致明显失稳。原始 flat / rough 预训练权重在 Legacy Lab 路径下均恢复正常运行。该差异属于执行器动力学行为差异，**不是动作维度或关节顺序映射错误**。
+
+> Legacy Lab 路径在 Isaac Lab 3.0 中仍可用但已标记为 deprecated。若后续启用 Newton-native，必须先逐关节核对力矩、限幅及运行时增益更新，并重新验证或微调训练；不能直接假设旧权重行为等价。
 
 ### 硬件环境（实测）
 
@@ -53,25 +65,52 @@
 
 ### 1. Isaac Sim
 
-- [Workstation Installation](https://docs.isaacsim.omniverse.nvidia.com/5.1.0/installation/install_workstation.html)（推荐）
+- [Python Environment Installation](https://docs.isaacsim.omniverse.nvidia.com/6.2.0/installation/install_python.html)（推荐）
 
 ### 2. Isaac Lab
 
-- [Installation using Isaac Sim Pre-built Binaries](https://isaac-sim.github.io/IsaacLab/main/source/setup/installation/binaries_installation.html)
+- [Installation](https://isaac-sim.github.io/IsaacLab/v3.0.0/source/setup/installation/index.html)
 
 建议先浏览 Isaac Lab 官方教程。
 
 ### 3. Repo Installation
 
-建议在 conda 环境中安装，运行仓库脚本 / 导入模块 / 排查依赖前先 `conda activate <env>`。
+使用 `uv` 创建独立的 Python 3.12 环境，并应用本仓库验证过的依赖约束：
 
 ```bash
-python -m pip install -e source/agent_world -i https://pypi.tuna.tsinghua.edu.cn/simple
-python -m pip install -e source/agent_tasks -i https://pypi.tuna.tsinghua.edu.cn/simple
-python -m pip install -e source/agent_rl -i https://pypi.tuna.tsinghua.edu.cn/simple
+uv venv --python 3.12 .venv
+source .venv/bin/activate
+uv pip install \
+  --index https://pypi.nvidia.com \
+  --index-strategy unsafe-best-match \
+  --torch-backend cu130 \
+  --prerelease=allow \
+  --overrides constraints/isaaclab-3.0.txt \
+  'isaaclab[isaacsim,video]==3.0.0' 'isaacsim[all,extscache]==6.2.0.0'
+
+uv pip install \
+  --index https://pypi.nvidia.com \
+  --index-strategy unsafe-best-match \
+  --torch-backend cu130 \
+  --overrides constraints/isaaclab-3.0.txt \
+  -e source/agent_world -e source/agent_tasks -e 'source/agent_rl[export]'
 ```
 
-> **注意**：`env.py` 内部会 `import scripts.utils.velocity_trace_html`，因此请在**仓库根目录**下运行脚本（或把仓库根目录加入 `PYTHONPATH`），否则会报 `ModuleNotFoundError: No module named 'scripts'`。
+首次启动 Isaac Sim 需要接受 NVIDIA Omniverse EULA；非交互环境可设置 `OMNI_KIT_ACCEPT_EULA=YES`。首次启动还会下载扩展和资产，耗时可能较长。
+
+> **注意**：入口脚本会将仓库根目录加入 `sys.path`，因此可直接从仓库根目录运行。若从其他工作目录调用，请使用脚本绝对路径，确保资产相对路径仍指向本仓库。
+
+`constraints/isaaclab-3.0.txt` 沿用 Isaac Lab 官方依赖覆盖规则，因此 `uv pip check` 会报告 `isaacsim-core` 的 `fsspec==2026.2.0` 和 `isaacsim-kernel` 的 `urllib3==2.7.0` 元数据约束分别被 `fsspec==2026.6.0` 和 `urllib3==2.8.0` 覆盖；实测上述工作负载均可运行。
+
+仅需独立开发 RSL-RL 算法时，可不安装 Isaac Sim / Isaac Lab：
+
+```bash
+uv venv --python 3.12 .venv-rsl
+uv pip install --python .venv-rsl/bin/python --torch-backend cu130 \
+  -e 'source/agent_rl[export]'
+```
+
+此环境包含 PPO、DreamWaQ、HIM、NP3O、导出工具和独立 `VecEnv` 接口，不包含 Isaac 任务或仿真脚本。
 
 ## Usage
 
@@ -93,7 +132,7 @@ python scripts/view_robot.py --task=Robotics-Wheelbipe-V14-Rough-Play-v0 --num_e
 ### Train
 
 ```bash
-python scripts/rsl_rl/train.py --task=<task_name> --num_envs=4096 --max_iterations=20000 --device=cuda:0 --headless
+python scripts/rsl_rl/train.py --task=<task_name> --num_envs=4096 --max_iterations=20000 --device=cuda:0 --viz none
 ```
 
 ### Play
@@ -110,6 +149,10 @@ python scripts/rsl_rl/play.py --task=<task_name> --num_envs=1 --checkpoint=<mode
 
 # V14 rough play 推荐查看命令
 python scripts/rsl_rl/play.py --task=Robotics-Wheelbipe-V14-Rough-Play-v0 --num_envs=1 --checkpoint=<model_path> --keyboard
+
+# 无界面视频录制（不使用 --viz none；未指定 --viz 时会自动创建无界面 Kit visualizer）
+HEADLESS=1 python scripts/rsl_rl/play.py --task=<task_name> --num_envs=16 --checkpoint=<model_path> \
+  --video --video_length=200 --max_steps=200
 ```
 
 ### Record V14 rough speed/reward curves
@@ -123,7 +166,7 @@ python scripts/rsl_rl/play.py \
   --num_envs=64 \
   --checkpoint=<model_path> \
   --device=cuda:0 \
-  --headless \
+  --viz none \
   --max_steps=500
 ```
 

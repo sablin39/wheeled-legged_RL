@@ -254,6 +254,7 @@ class Wheelbipe25v3BaseEnvCfg(DirectRLEnvCfg):
 
     # simulation
     sim: SimulationCfg = SimulationCfg(
+        use_newton_actuators=False,
         dt=1 / 200,  # inner simulation time step 1/200-1/500
         render_interval=decimation,
         physics_material=sim_utils.RigidBodyMaterialCfg(
@@ -280,7 +281,7 @@ class Wheelbipe25v3BaseEnvCfg(DirectRLEnvCfg):
 
     # height scanner for body height estimation
     height_scanner: RayCasterCfg = RayCasterCfg(
-        prim_path="/World/envs/env_.*/Robot/base_link",
+        prim_path="{ENV_REGEX_NS}/Robot/base_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 5.0)),
         ray_alignment = "yaw",
         pattern_cfg=patterns.GridPatternCfg(resolution=0.01, size=(0.015, 0.015)),
@@ -288,7 +289,7 @@ class Wheelbipe25v3BaseEnvCfg(DirectRLEnvCfg):
         mesh_prim_paths=["/World/ground"],
     )
     dot_scanner: RayCasterCfg = RayCasterCfg(
-        prim_path="/World/envs/env_.*/Robot/base_link",
+        prim_path="{ENV_REGEX_NS}/Robot/base_link",
         offset=RayCasterCfg.OffsetCfg(pos=(0.0, 0.0, 20.0)),
         ray_alignment="yaw",
         pattern_cfg=patterns.GridPatternCfg(resolution=0.1, size=(1.6, 1.0)),
@@ -329,9 +330,9 @@ class Wheelbipe25v3ReduceSpringFlatEnvCfg(Wheelbipe25v3BaseEnvCfg):
     undesired_contact_debug_max_links: int = 6
 
     # robot
-    robot_cfg: ArticulationCfg = Wheelbipe25_v3_reduce_spring_CFG.replace(prim_path="/World/envs/env_.*/Robot")
+    robot_cfg: ArticulationCfg = Wheelbipe25_v3_reduce_spring_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
     contact_sensor: ContactSensorCfg = ContactSensorCfg(
-        prim_path="/World/envs/env_.*/Robot/.*", history_length=3, update_period=0.005, track_air_time=True
+        prim_path="{ENV_REGEX_NS}/Robot/.*", history_length=3, update_period=0.005, track_air_time=True
     )
     # legs joints that should be controlled
     legs_act_name = robot_cfg.actuators["legs_act"].joint_names_expr
@@ -611,7 +612,7 @@ class Wheelbipe25v3ReduceSpringFlatEnvCfg(Wheelbipe25v3BaseEnvCfg):
 class Wheelbipe25v3FlatEnvCfg(Wheelbipe25v3ReduceSpringFlatEnvCfg):
     events: EventCfg = EventCfg()
     # robot
-    robot_cfg: ArticulationCfg = Wheelbipe25_v3_CFG.replace(prim_path="/World/envs/env_.*/Robot")
+    robot_cfg: ArticulationCfg = Wheelbipe25_v3_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
     # act as a constant force spring
     spring_name = robot_cfg.actuators["spring"].joint_names_expr
 

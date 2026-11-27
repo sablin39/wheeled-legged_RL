@@ -15,11 +15,12 @@ from __future__ import annotations
 import colorsys
 import math
 import torch
+import warp as wp
 from collections.abc import Mapping, Sequence
 from collections import deque
 
 import isaaclab.sim as sim_utils
-from isaaclab.assets import Articulation, ArticulationCfg
+
 from isaaclab.envs import DirectRLEnv, DirectRLEnvCfg
 from isaaclab.managers import CurriculumManager
 from isaaclab.markers import VisualizationMarkers, VisualizationMarkersCfg
@@ -29,13 +30,33 @@ from isaaclab.terrains import TerrainImporterCfg
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.utils import configclass
 from isaaclab.utils.math import *
-from isaaclab.sensors import ContactSensor, RayCaster
+from isaaclab.sensors import RayCaster
 from isaaclab.utils.buffers import DelayBuffer, CircularBuffer, TimestampedBuffer
 from isaaclab.utils.warp import raycast_mesh
 
 from agent_tasks.direct.wheelbipe.wheelbipe25_v3.env_cfg import Wheelbipe25v3ReduceSpringFlatEnvCfg, Wheelbipe25v3FlatEnvCfg
 from agent_tasks.direct.wheelbipe.state_machines import WheelbipeStateMachineManager
 from agent_tasks.manager.mdp.terrain import TerrainTaskManager
+
+
+def _torch_data(value):
+    return None if value is None else value.torch
+
+
+def _torch_indices(indices):
+    return wp.to_torch(indices) if isinstance(indices, wp.array) else indices
+
+
+def _configure_scene(cfg):
+    cfg.scene.robot = cfg.robot_cfg
+    cfg.scene.contact_sensor = cfg.contact_sensor
+    use_raycast = not bool(getattr(cfg, "use_leg_length_as_height", False)) and not bool(
+        getattr(cfg, "use_absolute_height", False)
+    )
+    cfg.scene.height_scanner = cfg.height_scanner if use_raycast else None
+    cfg.scene.right_wheel_height_scanner = getattr(cfg, "right_wheel_height_scanner", None)
+    cfg.scene.left_wheel_height_scanner = getattr(cfg, "left_wheel_height_scanner", None)
+    cfg.scene.dot_scanner = getattr(cfg, "dot_scanner", None) if bool(getattr(cfg, "enable_scan_dot", False)) else None
 
 
 class Wheelbipe25V3Env(DirectRLEnv):
@@ -121,12 +142,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
         heading_angle = torch.sign(yaw_rate) * (math.pi * 0.5)
         zeros = torch.zeros_like(heading_angle)
         arrow_quat_b = quat_from_euler_xyz(zeros, zeros, heading_angle)
-        arrow_quat_w = quat_mul(self.robot.data.root_quat_w, arrow_quat_b)
+        arrow_quat_w = quat_mul(self.robot.data.root_quat_w.torch, arrow_quat_b)
         return arrow_scale, arrow_quat_w
 
     def _get_play_ang_vel_z_marker_positions(self) -> tuple[torch.Tensor, torch.Tensor]:
         """Return nearly overlapping marker positions above each robot."""
-        base_positions = self.robot.data.root_pos_w.clone()
+        base_positions = self.robot.data.root_pos_w.torch.clone()
         base_positions[:, 2] += self._play_ang_vel_z_marker_height_offset
 
         cmd_positions = base_positions.clone()
@@ -146,7 +167,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             return
 
         yaw_rate_cmd = self.command[:, 2]
-        yaw_rate_actual = self.robot.data.root_ang_vel_b[:, 2]
+        yaw_rate_actual = self.robot.data.root_ang_vel_b.torch[:, 2]
         cmd_positions, actual_positions = self._get_play_ang_vel_z_marker_positions()
         cmd_scales, cmd_quats = self._resolve_yaw_rate_to_arrow(yaw_rate_cmd, cmd_marker)
         actual_scales, actual_quats = self._resolve_yaw_rate_to_arrow(yaw_rate_actual, actual_marker)
@@ -232,10 +253,10 @@ class Wheelbipe25V3Env(DirectRLEnv):
             return None, None
 
         wheel_indices = [self._right_wheel_link_idx[0], self._left_wheel_link_idx[0]]
-        wheel_pos_w = self.robot.data.body_pos_w[:, wheel_indices].clone()
+        wheel_pos_w = self.robot.data.body_pos_w.torch[:, wheel_indices].clone()
 
         forward_dir_w = quat_apply_yaw(
-            self.robot.data.root_quat_w,
+            self.robot.data.root_quat_w.torch,
             torch.tensor([1.0, 0.0, 0.0], device=self.device).unsqueeze(0).repeat(self.num_envs, 1),
         )
         command = getattr(self, "command", None)
@@ -260,7 +281,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             ray_starts_w.view(-1, 3),
             ray_directions_w.view(-1, 3),
             max_dist=mesh_scanner.cfg.max_distance,
-            mesh=mesh_scanner.meshes[mesh_scanner.cfg.mesh_prim_paths[0]],
+            mesh=mesh_scanner.meshes[(mesh_scanner.cfg.mesh_prim_paths[0], mesh_scanner.device)],
         )[0].view(self.num_envs, 2, 3)
 
         valid_mask = torch.isfinite(ray_hits_w).all(dim=-1)
@@ -386,7 +407,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if manager is None or not manager.enabled:
             return torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
 
-        masks = manager.get_task_masks(self.robot.data.root_pos_w)
+        masks = manager.get_task_masks(self.robot.data.root_pos_w.torch)
         allowed_mask = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         unknown_names: list[str] = []
         for name in terrain_names:
@@ -471,12 +492,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
             return
 
         marker_indices = torch.zeros(self.num_envs, dtype=torch.long, device=self.device)
-        terrain_ids = manager.get_task_ids(self.robot.data.root_pos_w)
+        terrain_ids = manager.get_task_ids(self.robot.data.root_pos_w.torch)
         valid_mask = terrain_ids >= 0
         if torch.any(valid_mask):
             marker_indices[valid_mask] = terrain_ids[valid_mask] + 1
 
-        positions = self.robot.data.root_pos_w.clone()
+        positions = self.robot.data.root_pos_w.torch.clone()
         positions[:, 2] += self._terrain_debug_marker_height_offset
         marker.set_visibility(True)
         marker.visualize(
@@ -536,16 +557,16 @@ class Wheelbipe25V3Env(DirectRLEnv):
         """
         if self._use_leg_length_height():
             if wheel_pos_b is None:
-                root_quat_inv = quat_inv(self.robot.data.root_quat_w)
+                root_quat_inv = quat_inv(self.robot.data.root_quat_w.torch)
                 wheel_pos_b = quat_apply(
                     root_quat_inv.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
-                    self.robot.data.body_pos_w[:, self._wheel_link_idx]
-                    - self.robot.data.root_pos_w.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
+                    self.robot.data.body_pos_w.torch[:, self._wheel_link_idx]
+                    - self.robot.data.root_pos_w.torch.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
                 )
                 wheel_pos_b[:, :, 1].fill_(0.0)
             height = self._get_leg_length_height(wheel_pos_b)
         else:
-            height = self.robot.data.root_pos_w[:, 2]
+            height = self.robot.data.root_pos_w.torch[:, 2]
         return self._apply_height_obs_clip(height)
 
     def _get_wheel_motor_z_axis_align_error_sq(self) -> torch.Tensor:
@@ -573,15 +594,15 @@ class Wheelbipe25V3Env(DirectRLEnv):
             )
         )
 
-        left_ref_b = self.robot.data.root_pos_w.new_tensor([0.0, ref_y_offset, 0.0]).unsqueeze(0).expand(self.num_envs, -1)
-        right_ref_b = self.robot.data.root_pos_w.new_tensor([0.0, -ref_y_offset, 0.0]).unsqueeze(0).expand(self.num_envs, -1)
-        root_quat_w = self.robot.data.root_quat_w
-        root_pos_w = self.robot.data.root_pos_w
+        left_ref_b = self.robot.data.root_pos_w.torch.new_tensor([0.0, ref_y_offset, 0.0]).unsqueeze(0).expand(self.num_envs, -1)
+        right_ref_b = self.robot.data.root_pos_w.torch.new_tensor([0.0, -ref_y_offset, 0.0]).unsqueeze(0).expand(self.num_envs, -1)
+        root_quat_w = self.robot.data.root_quat_w.torch
+        root_pos_w = self.robot.data.root_pos_w.torch
         left_ref_w = root_pos_w + quat_apply(root_quat_w, left_ref_b)
         right_ref_w = root_pos_w + quat_apply(root_quat_w, right_ref_b)
 
-        left_end_w = self.robot.data.body_pos_w[:, self._left_wheel_link_idx[0]]
-        right_end_w = self.robot.data.body_pos_w[:, self._right_wheel_link_idx[0]]
+        left_end_w = self.robot.data.body_pos_w.torch[:, self._left_wheel_link_idx[0]]
+        right_end_w = self.robot.data.body_pos_w.torch[:, self._right_wheel_link_idx[0]]
 
         gravity_vec = left_ref_w.new_tensor(
             getattr(getattr(self.cfg, "sim", None), "gravity", (0.0, 0.0, -9.81))
@@ -687,14 +708,14 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
         sensor_idx = body_names.index(body_name)
 
-        net_contact_forces_history = getattr(contact_data, "net_forces_w_history", None)
+        net_contact_forces_history = _torch_data(getattr(contact_data, "net_forces_w_history", None))
         if net_contact_forces_history is not None and sensor_idx < net_contact_forces_history.shape[2]:
             force_history = net_contact_forces_history[env_id, :, sensor_idx]
             force_w = force_history[0]
             peak_norm = float(torch.norm(force_history, dim=-1).max().item())
             return force_w, peak_norm
 
-        net_forces_w = getattr(contact_data, "net_forces_w", None)
+        net_forces_w = _torch_data(getattr(contact_data, "net_forces_w", None))
         if net_forces_w is not None and sensor_idx < net_forces_w.shape[1]:
             force_w = net_forces_w[env_id, sensor_idx]
             peak_norm = float(torch.norm(force_w).item())
@@ -758,7 +779,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if scanner is None:
             return fallback_z
 
-        ray_hits = getattr(scanner.data, "ray_hits_w", None)
+        ray_hits = _torch_data(getattr(scanner.data, "ray_hits_w", None))
         if ray_hits is None or ray_hits.ndim != 3 or ray_hits.shape[1] == 0:
             return fallback_z
 
@@ -773,8 +794,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
     def _get_wheel_body_height(self, body_indices: list[int]) -> torch.Tensor:
         """Return wheel-center world height for one wheel body."""
         if len(body_indices) == 0:
-            return self.robot.data.root_pos_w[:, 2]
-        return self.robot.data.body_pos_w[:, body_indices[0], 2]
+            return self.robot.data.root_pos_w.torch[:, 2]
+        return self.robot.data.body_pos_w.torch[:, body_indices[0], 2]
 
     def _get_wheel_relative_ground_heights_raw(self) -> torch.Tensor:
         """Return [right_wheel, left_wheel] height above local ground."""
@@ -1262,7 +1283,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
     def _as_env_ids_tensor(self, env_ids: Sequence[int] | torch.Tensor | None) -> torch.Tensor:
         """Normalize env ids into a 1-D tensor on the environment device."""
         if env_ids is None:
-            return self.robot._ALL_INDICES
+            return _torch_indices(self.robot._ALL_INDICES)
         if isinstance(env_ids, torch.Tensor):
             return env_ids.to(device=self.device, dtype=torch.long)
         return torch.as_tensor(env_ids, device=self.device, dtype=torch.long)
@@ -1687,7 +1708,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if len(yaw_candidates_deg) == 0:
             return
 
-        root_state = self.robot.data.root_state_w[env_ids_t].clone()
+        root_state = self.robot.data.root_state_w.torch[env_ids_t].clone()
         roll, pitch, _ = euler_xyz_from_quat(root_state[:, 3:7])
         yaw_candidates = torch.tensor(yaw_candidates_deg, dtype=torch.float, device=self.device) * (torch.pi / 180.0)
         sampled_idx = torch.randint(0, yaw_candidates.numel(), (root_state.shape[0],), device=self.device)
@@ -1700,7 +1721,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if env_ids is None or len(env_ids) == 0:
             return
         env_ids_t = env_ids if isinstance(env_ids, torch.Tensor) else torch.as_tensor(env_ids, device=self.device)
-        self.reset_heading_target[env_ids_t] = self.robot.data.heading_w[env_ids_t]
+        self.reset_heading_target[env_ids_t] = self.robot.data.heading_w.torch[env_ids_t]
 
     def _sync_heading_command_target_to_reset_heading(
         self, env_ids: Sequence[int] | torch.Tensor
@@ -1871,10 +1892,10 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self._cached_wheel_lin_vel_heading_b,
             )
 
-        root_quat_inv = quat_inv(self.robot.data.root_quat_w)
+        root_quat_inv = quat_inv(self.robot.data.root_quat_w.torch)
         wheel_rel_pos_w = (
-            self.robot.data.body_pos_w[:, self._wheel_link_idx]
-            - self.robot.data.root_pos_w.unsqueeze(1).expand(-1, self._wheel_link_count, -1)
+            self.robot.data.body_pos_w.torch[:, self._wheel_link_idx]
+            - self.robot.data.root_pos_w.torch.unsqueeze(1).expand(-1, self._wheel_link_count, -1)
         )
         wheel_pos_b = quat_apply(
             root_quat_inv.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
@@ -1882,8 +1903,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
         )
         wheel_pos_b[:, :, 1].fill_(0.0)
         wheel_rel_lin_vel_w = (
-            self.robot.data.body_lin_vel_w[:, self._wheel_link_idx]
-            - self.robot.data.root_lin_vel_w.unsqueeze(1).expand(-1, self._wheel_link_count, -1)
+            self.robot.data.body_lin_vel_w.torch[:, self._wheel_link_idx]
+            - self.robot.data.root_lin_vel_w.torch.unsqueeze(1).expand(-1, self._wheel_link_count, -1)
         )
         wheel_lin_vel_b = quat_apply(
             root_quat_inv.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
@@ -1891,7 +1912,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         )
         wheel_lin_vel_b[:, :, 1].fill_(0.0)
         zeros = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
-        _, _, yaw = euler_xyz_from_quat(self.robot.data.root_quat_w)
+        _, _, yaw = euler_xyz_from_quat(self.robot.data.root_quat_w.torch)
         heading_quat_inv = quat_inv(quat_from_euler_xyz(zeros, zeros, yaw))
         wheel_pos_heading_b = quat_apply(
             heading_quat_inv.unsqueeze(1).expand(-1, self._wheel_link_count, -1),
@@ -1958,6 +1979,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         return left_indices, right_indices
 
     def __init__(self, cfg: Wheelbipe25v3FlatEnvCfg | Wheelbipe25v3ReduceSpringFlatEnvCfg, render_mode: str | None = None, **kwargs):
+        _configure_scene(cfg)
         super().__init__(cfg, render_mode, **kwargs)
 
         # initial actions buffer
@@ -2061,8 +2083,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self._left_front1_leg_act_local_idx = local_idx
             elif "left_" in joint_name and "rear1_joint" in joint_name:
                 self._left_rear1_leg_act_local_idx = local_idx
-        self._previous_applied_torque = torch.zeros_like(self.robot.data.applied_torque)
-        self._before_previous_applied_torque = torch.zeros_like(self.robot.data.applied_torque)
+        self._previous_applied_torque = torch.zeros_like(self.robot.data.applied_torque.torch)
+        self._before_previous_applied_torque = torch.zeros_like(self.robot.data.applied_torque.torch)
 
         # 弹簧系统开关（NS版本设为 False）
         self.use_spring = getattr(self.cfg, 'use_spring', True)  # 默认启用弹簧（向后兼容）
@@ -2132,10 +2154,10 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self._init_special_height_wave_state()
 
         # initial obs buffers
-        self.joint_pos = self.robot.data.joint_pos
-        self.joint_vel = self.robot.data.joint_vel
+        self.joint_pos = self.robot.data.joint_pos.torch
+        self.joint_vel = self.robot.data.joint_vel.torch
         self.joint_zero_torque = torch.zeros_like(self.joint_pos)
-        self.default_joint_pos = self.robot.data.default_joint_pos
+        self.default_joint_pos = self.robot.data.default_joint_pos.torch
         self.finish_init = torch.zeros(self.num_envs, dtype=torch.bool, device=self.device)
         self.finish_init_time = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
         self.start_reset = self.finish_init.clone()
@@ -2477,7 +2499,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 device=self.device,
             )
             # 初始化时采样一次（等价于所有 env 一次 reset）
-            self._resample_frame_mask_num_keep(self.robot._ALL_INDICES)
+            self._resample_frame_mask_num_keep(_torch_indices(self.robot._ALL_INDICES))
 
         # value 爆炸诊断开关（默认关闭；V13 rough 可在 cfg 中开启）
         self._value_debug_enabled = bool(getattr(self.cfg, "debug_value_diagnosis", False))
@@ -2578,7 +2600,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self._material_body_names.clear()
 
         shape_idx = 0
-        for i, link_path in enumerate(self.robot.root_physx_view.link_paths[0]):
+        for i, link_path in enumerate(self.robot.root_view.link_paths[0]):
             body_name = self.robot.body_names[i]
             link_view = physics_sim_view.create_rigid_body_view(link_path)
             num_shapes = int(link_view.max_shapes)
@@ -2589,7 +2611,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
             shape_idx += num_shapes
 
-        mat_shape = self.robot.root_physx_view.get_material_properties().shape[1]
+        mat_shape = self.robot.root_view.get_material_properties().shape[1]
         if shape_idx != mat_shape:
             print(f"[WARNING] Shape count mismatch: got {shape_idx}, material dim={mat_shape}")
 
@@ -2673,7 +2695,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 else list(self._privileged_extra_body_indices)
             )
 
-        body_lin_vel_w = getattr(self.robot.data, "body_lin_vel_w", None)
+        body_lin_vel_w = _torch_data(getattr(self.robot.data, "body_lin_vel_w", None))
         robot_body_count = body_lin_vel_w.shape[1] if body_lin_vel_w is not None and body_lin_vel_w.ndim >= 2 else 0
         self._privileged_extra_valid_wheel_idx = [
             int(idx)
@@ -2702,30 +2724,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 print(f"[WARNING] 无法开启 {attr_name} 可视化：{exc}")
 
     def _setup_scene(self):
-        # add robot
-        self.robot = Articulation(self.cfg.robot_cfg)
-        self.scene.articulations["robot"] = self.robot
-        self.contact_sensor = ContactSensor(self.cfg.contact_sensor)
-        self.scene.sensors["contact_sensor"] = self.contact_sensor
-        self.height_scanner = None
-        if self._use_raycast_height():
-            self.height_scanner = RayCaster(self.cfg.height_scanner)
-            self.scene.sensors["height_scanner"] = self.height_scanner
-        self.right_wheel_height_scanner = None
-        right_wheel_height_scanner_cfg = getattr(self.cfg, "right_wheel_height_scanner", None)
-        if right_wheel_height_scanner_cfg is not None:
-            self.right_wheel_height_scanner = RayCaster(right_wheel_height_scanner_cfg)
-            self.scene.sensors["right_wheel_height_scanner"] = self.right_wheel_height_scanner
-        self.left_wheel_height_scanner = None
-        left_wheel_height_scanner_cfg = getattr(self.cfg, "left_wheel_height_scanner", None)
-        if left_wheel_height_scanner_cfg is not None:
-            self.left_wheel_height_scanner = RayCaster(left_wheel_height_scanner_cfg)
-            self.scene.sensors["left_wheel_height_scanner"] = self.left_wheel_height_scanner
-        self.dot_scanner = None
-        dot_scanner_cfg = getattr(self.cfg, "dot_scanner", None)
-        if dot_scanner_cfg is not None and bool(getattr(self.cfg, "enable_scan_dot", False)):
-            self.dot_scanner = RayCaster(dot_scanner_cfg)
-            self.scene.sensors["dot_scanner"] = self.dot_scanner
+        self.robot = self.scene.articulations["robot"]
+        self.contact_sensor = self.scene.sensors["contact_sensor"]
+        self.height_scanner = self.scene.sensors.get("height_scanner") if self._use_raycast_height() else None
+        self.right_wheel_height_scanner = self.scene.sensors.get("right_wheel_height_scanner")
+        self.left_wheel_height_scanner = self.scene.sensors.get("left_wheel_height_scanner")
+        self.dot_scanner = self.scene.sensors.get("dot_scanner")
         self._set_play_height_scanner_debug_vis()
 
         # add terrains
@@ -2733,18 +2737,11 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self.cfg.terrain.env_spacing = self.scene.cfg.env_spacing
         self.terrain = self.cfg.terrain.class_type(self.cfg.terrain)
 
-        # clone and replicate
-        self.scene.clone_environments(copy_from_source=False)
-
-        # we need to explicitly filter collisions for CPU simulation
-        if self.device == "cpu":
-            self.scene.filter_collisions(global_prim_paths=[])
-
         # add lights
         light_cfg = sim_utils.DomeLightCfg(intensity=2000.0, color=(0.75, 0.75, 0.75))
         light_cfg.func("/World/Light", light_cfg)
 
-        # self.leg_actions = self.robot.data.default_joint_pos[:,self._legs_act_idx]
+        # self.leg_actions = self.robot.data.default_joint_pos.torch[:,self._legs_act_idx]
 
     def _low_pass_action_filter(self, actions: torch.Tensor) -> torch.Tensor:
         return (
@@ -2774,7 +2771,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
     def _decode_leg_policy_actions(self, leg_policy_actions: torch.Tensor) -> torch.Tensor:
         '''解析腿部动作编码，返回实际的腿部关节位置命令'''
         encoding = str(getattr(self.cfg, "leg_action_encoding", "raw")).lower()
-        default_leg_pos = self.robot.data.default_joint_pos[:, self._legs_act_idx]
+        default_leg_pos = self.robot.data.default_joint_pos.torch[:, self._legs_act_idx]
         if encoding in ("raw", "none", ""):
             return self.leg_action_scale * leg_policy_actions + default_leg_pos
         if encoding == "sincos_abs":
@@ -2926,9 +2923,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self._update_obs()
 
         # print(self.joint_vel[0,self._wheel_idx])
-        # print(self.robot.data.joint_vel_limits[0,self._wheel_idx])
-        # print(self.robot.data.root_lin_vel_b[:,0])
-        # print(self.robot.data.root_ang_vel_b[:, 2])
+        # print(self.robot.data.joint_vel_limits.torch[0,self._wheel_idx])
+        # print(self.robot.data.root_lin_vel_b.torch[:,0])
+        # print(self.robot.data.root_ang_vel_b.torch[:, 2])
         # for n in self._actuate_idx:
         #     print(self.robot.joint_names[n])
 
@@ -2936,8 +2933,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
         if self.obs_update_flag == 0:
             # orin obs
-            self.obs_root_ang_vel_b = self.robot.data.root_ang_vel_b.clone()
-            self.obs_projected_gravity_b = self.robot.data.projected_gravity_b.clone()
+            self.obs_root_ang_vel_b = self.robot.data.root_ang_vel_b.torch.clone()
+            self.obs_projected_gravity_b = self.robot.data.projected_gravity_b.torch.clone()
             self.obs_joint_pos = (self.joint_pos - self.default_joint_pos)[:,self._actuate_idx]
             self.obs_joint_vel = self.joint_vel[:,self._actuate_idx].clone()
 
@@ -3056,7 +3053,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if num_costs <= 0:
             return torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
 
-        projected_gravity = self.robot.data.projected_gravity_b
+        projected_gravity = self.robot.data.projected_gravity_b.torch
         tilt_limit = math.sin(math.radians(float(getattr(self.cfg, "np3o_tilt_limit_deg", 15.0))))
         body_tilt_cost = torch.square(torch.relu(torch.linalg.norm(projected_gravity[:, :2], dim=-1) - tilt_limit))
 
@@ -3067,11 +3064,11 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
         ang_vel_limit = float(getattr(self.cfg, "np3o_ang_vel_xy_limit", 4.0))
         body_ang_vel_xy_cost = torch.square(
-            torch.relu(torch.linalg.norm(self.robot.data.root_ang_vel_b[:, :2], dim=-1) / max(ang_vel_limit, 1.0e-6) - 1.0)
+            torch.relu(torch.linalg.norm(self.robot.data.root_ang_vel_b.torch[:, :2], dim=-1) / max(ang_vel_limit, 1.0e-6) - 1.0)
         )
 
         torque_limit = float(getattr(self.cfg, "np3o_torque_limit", 30.0))
-        torque = self.robot.data.applied_torque[:, self._actuate_idx]
+        torque = self.robot.data.applied_torque.torch[:, self._actuate_idx]
         torque_limit_cost = torch.mean(torch.square(torch.relu(torch.abs(torque) / max(torque_limit, 1.0e-6) - 1.0)), dim=-1)
 
         joint_vel_limit = float(getattr(self.cfg, "np3o_joint_velocity_limit", 80.0))
@@ -3098,7 +3095,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         return torch.clamp(costs, min=0.0, max=cost_clip)
 
     def _get_observations(self) -> dict:
-        # print(self.robot.data.root_ang_vel_b.clone()[0,2])
+        # print(self.robot.data.root_ang_vel_b.torch.clone()[0,2])
         self._maybe_print_wheel_material_debug()
         # prepare observations
         # 更新地面高度估计
@@ -3119,7 +3116,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         #     in_standup_phase = (self._standup_phase == 0) | (self._standup_phase == 1)
         #     self.command[in_standup_phase, :3] = 0.0
         # if self.cfg.use_lin_vel_x_constrain:
-        #     self.command[:,0] = self._value_constrain(self.command[:,0],self.robot.data.root_lin_vel_b[:,0],self.cfg.lin_vel_x_constrain)
+        #     self.command[:,0] = self._value_constrain(self.command[:,0],self.robot.data.root_lin_vel_b.torch[:,0],self.cfg.lin_vel_x_constrain)
         height_cmd = self._get_observation_height_cmd().clone().unsqueeze(-1)
         self._advance_predefined_reset_air_command_limit_timers()
         root_quat_inv, wheel_pos_b, wheel_pos_heading_b, _, _ = (
@@ -3222,13 +3219,13 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 "command": self.command,
                 "task_flag": task_flag_obs,
                 "height_cmd": height_cmd,
-                "root_ang_vel_b": self.robot.data.root_ang_vel_b,
-                "projected_gravity_b": self.robot.data.projected_gravity_b,
+                "root_ang_vel_b": self.robot.data.root_ang_vel_b.torch,
+                "projected_gravity_b": self.robot.data.projected_gravity_b.torch,
                 "joint_pos": priv_joint_pos_obs,
                 "joint_vel_leg": raw_priv_joint_vel_leg,
                 "joint_vel_wheel": raw_priv_joint_vel_wheel,
                 "actions": self._actions,
-                "root_lin_vel_b": self.robot.data.root_lin_vel_b,
+                "root_lin_vel_b": self.robot.data.root_lin_vel_b.torch,
                 "obs_height": obs_height,
             }
             raw_priv_blocks.update(critic_extra_obs_blocks)
@@ -3265,12 +3262,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self._scale_obs_component("height_cmd", self._clip_obs_component("height_cmd", height_cmd), stream_name="critic"),
                 self._scale_obs_component(
                     "root_ang_vel_b",
-                    self._clip_obs_component("root_ang_vel_b", self.robot.data.root_ang_vel_b),
+                    self._clip_obs_component("root_ang_vel_b", self.robot.data.root_ang_vel_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component(
                     "projected_gravity_b",
-                    self._clip_obs_component("projected_gravity_b", self.robot.data.projected_gravity_b),
+                    self._clip_obs_component("projected_gravity_b", self.robot.data.projected_gravity_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component("joint_pos", self._clip_obs_component("joint_pos", priv_joint_pos_obs), stream_name="critic"),
@@ -3280,7 +3277,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             self.priv_latent = torch.cat([
                 self._scale_obs_component(
                     "root_lin_vel_b",
-                    self._clip_obs_component("root_lin_vel_b", self.robot.data.root_lin_vel_b),
+                    self._clip_obs_component("root_lin_vel_b", self.robot.data.root_lin_vel_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component("obs_height", self._clip_obs_component("obs_height", obs_height), stream_name="critic"),
@@ -3294,8 +3291,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self.priv_latent,
             ],dim=-1)
             observations['critic'] = self.priv.clone()
-            observations['prev_critic'] = self.prev_priv.clone()
-            self.prev_priv = self.priv.clone()
+
 
         # ========== 历史帧 (History Frame) - Sim2Sim 兼容 ==========
         # Sim2Sim 索引: [0:D)=最旧, [D:2D)=..., [(N-1)D:ND)=当前帧(最新)
@@ -3314,10 +3310,13 @@ class Wheelbipe25V3Env(DirectRLEnv):
             if self.cfg.state_space == stacked_dim:
                 observations['critic'] = critic_buf_all.reshape(self.num_envs, -1)
 
+        observations['prev_critic'] = observations['critic'].clone()
+        self.prev_priv = observations['critic'].clone()
+
         obs_space_cfg = getattr(self.cfg, "observation_space", None)
         if isinstance(obs_space_cfg, dict):
             if obs_space_cfg.get("lin_vel", 0) > 0:
-                observations["lin_vel"] = self.robot.data.root_lin_vel_b.clone() * self.cfg.lin_vel_scale
+                observations["lin_vel"] = self.robot.data.root_lin_vel_b.torch.clone() * self.cfg.lin_vel_scale
             if obs_space_cfg.get("height", 0) > 0:
                 observations["height"] = obs_height.clone() * self.cfg.height_scale
         # Sim2Sim: policy = N 帧堆叠 [最旧...最新]，维度 N*D（非 [当前|历史] 的 (N+1)*D）
@@ -3347,7 +3346,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 on_constraint = torch.cat(
                     [
                         observations["policy"],
-                        self.priv_latent,
+                        self.priv_latent[:, : int(getattr(self.cfg, "n_state_est", 0) or 0)],
                         policy_hist,
                     ],
                     dim=-1,
@@ -3410,12 +3409,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self._scale_obs_component("height_cmd", self._clip_obs_component("height_cmd", height_cmd), stream_name="critic"),
                 self._scale_obs_component(
                     "root_ang_vel_b",
-                    self._clip_obs_component("root_ang_vel_b", self.robot.data.root_ang_vel_b),
+                    self._clip_obs_component("root_ang_vel_b", self.robot.data.root_ang_vel_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component(
                     "projected_gravity_b",
-                    self._clip_obs_component("projected_gravity_b", self.robot.data.projected_gravity_b),
+                    self._clip_obs_component("projected_gravity_b", self.robot.data.projected_gravity_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component("joint_pos", self._clip_obs_component("joint_pos", priv_joint_pos_obs), stream_name="critic"),
@@ -3423,7 +3422,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 self._scale_obs_component("actions", self._clip_obs_component("actions", self._actions), stream_name="critic"),
                 self._scale_obs_component(
                     "root_lin_vel_b",
-                    self._clip_obs_component("root_lin_vel_b", self.robot.data.root_lin_vel_b),
+                    self._clip_obs_component("root_lin_vel_b", self.robot.data.root_lin_vel_b.torch),
                     stream_name="critic",
                 ),
                 self._scale_obs_component("obs_height", self._clip_obs_component("obs_height", obs_height), stream_name="critic"),
@@ -3459,7 +3458,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         lower_band = torch.clamp((soft_lower - rear2_pos) / norm, min=0.0)
         upper_band = torch.clamp((rear2_pos - soft_upper) / norm, min=0.0)
 
-        rear2_torque = self.robot.data.applied_torque[:, rear2_joint_idx]
+        rear2_torque = self.robot.data.applied_torque.torch[:, rear2_joint_idx]
         outward_torque = torch.clamp(-rear2_torque, min=0.0) * lower_band
         outward_torque += torch.clamp(rear2_torque, min=0.0) * upper_band
         torque_penalty = torch.sum(torch.square(outward_torque), dim=-1)
@@ -3487,7 +3486,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         right_leg_length_dot = torch.sum(wheel_lin_vel_heading_b[:,1]*right_wheel_pos_b_normal,dim=-1)
         # leg_ang_vel = self.joint_vel[:,self._front1_joint_idx] - self.joint_vel[:,self._rear1_joint_idx]
 
-        wheel_power = self.robot.data.applied_torque[:,self._wheel_idx]*self.joint_vel[:,self._wheel_idx]
+        wheel_power = self.robot.data.applied_torque.torch[:,self._wheel_idx]*self.joint_vel[:,self._wheel_idx]
         comsume_wheel_power = torch.clamp(wheel_power,min=0)
 
         # both_height_cmd = self.height_cmd.unsqueeze(-1).repeat((1,2))
@@ -3503,7 +3502,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         rew_epi_len = self.episode_length_buf
 
         # regularization
-        joint_acc = self.robot.data.joint_acc
+        joint_acc = self.robot.data.joint_acc.torch
         rew_joint_acc = torch.sum(torch.square(joint_acc[:,self._actuate_idx]), dim=1)
         rew_leg_joint_acc = torch.sum(torch.square(joint_acc[:,self._legs_act_idx]), dim=1)
         rew_leg_joint_com_acc = torch.sum(torch.square(0.5*(joint_acc[:,self._legs_front_idx]+joint_acc[:,self._legs_rear_idx])), dim=1)
@@ -3524,7 +3523,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         rew_wheel_vel = torch.sum(torch.square(self.joint_vel[:,self._wheel_idx]), dim=-1)
         rew_wheel_com_vel = torch.square(0.5*(self.joint_vel[:,self._wheel_idx[0]]+self.joint_vel[:,self._wheel_idx[1]]))
         rew_wheel_diff_vel = torch.square(0.5*(self.joint_vel[:,self._wheel_idx[0]]-self.joint_vel[:,self._wheel_idx[1]]))
-        applied_torque = self.robot.data.applied_torque
+        applied_torque = self.robot.data.applied_torque.torch
         rew_joint_torque = torch.sum(torch.square(applied_torque[:,self._actuate_idx]), dim=1)
         torque_rate = applied_torque - self._previous_applied_torque
         torque_second_diff = (
@@ -3548,9 +3547,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
         #     rew_lin_vel_z = torch.square(left_leg_length_dot+right_leg_length_dot)
         # else:
         rew_leg_len_vel = torch.square(left_leg_length_dot) + torch.square(right_leg_length_dot)
-        rew_lin_vel_z = torch.square(self.robot.data.root_lin_vel_b[:, 2])
+        rew_lin_vel_z = torch.square(self.robot.data.root_lin_vel_b.torch[:, 2])
         rew_lin_vel_z_exp = torch.exp(-rew_lin_vel_z / self.cfg.lin_vel_z_sigma)
-        rew_ang_vel_xy = torch.sum(torch.square(self.robot.data.root_ang_vel_b[:, :2]), dim=1)
+        rew_ang_vel_xy = torch.sum(torch.square(self.robot.data.root_ang_vel_b.torch[:, :2]), dim=1)
         rew_action_rate = torch.sum(torch.square(self._actions - self._previous_actions), dim=1)
         action_second_diff = self._actions - 2 * self._previous_actions + self._before_previous_actions
         rew_action_smoothness = torch.sum(torch.square(action_second_diff), dim=-1)
@@ -3562,8 +3561,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
         # rew_joint_deviation_l2 = torch.sum(torch.square(self.joint_pos[:,self._deviation_joint_idx]-deviation_joints),dim=-1)
         # rew_joint_deviation_l1 = torch.sum(torch.abs(self.joint_pos[:,self._deviation_joint_idx]-deviation_joints),dim=-1)
 
-        # print(self.robot.data.root_lin_vel_b[:, 0])
-        # print(self.robot.data.applied_torque[:,self._wheel_idx])
+        # print(self.robot.data.root_lin_vel_b.torch[:, 0])
+        # print(self.robot.data.applied_torque.torch[:,self._wheel_idx])
 
         # tasks
         reward_command = self.command
@@ -3581,9 +3580,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
             tracking_command[stand_still_lin_mask, 0] = 0.0
             tracking_command[stand_still_yaw_mask, 2] = 0.0
 
-        pgb = self.robot.data.projected_gravity_b[:, :2]
+        pgb = self.robot.data.projected_gravity_b.torch[:, :2]
         # pgb[:,0] = pgb[:,0]-0.02
-        # rew_flat_orientation = torch.sum(torch.square(self.robot.data.projected_gravity_b[:, :2]), dim=1)
+        # rew_flat_orientation = torch.sum(torch.square(self.robot.data.projected_gravity_b.torch[:, :2]), dim=1)
         rew_flat_orientation = torch.sum(torch.square(pgb), dim=-1)
         rew_flat_orientation_y = torch.square(self.cfg.orientation_y_square_sigma*pgb[:,0])
         rew_flat_orientation_x = torch.square(self.cfg.orientation_x_square_sigma*pgb[:,1])
@@ -3598,7 +3597,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             * pgb[:, 0]
         )
         rew_flat_orientation_x_v = torch.square((self.cfg.orientation_x_A * torch.exp(-lin_vel_x_cmd/self.cfg.orientation_x_sigma) + self.cfg.orientation_x_bias)*pgb[:,1])
-        # rew_flat_orientation = torch.square(self.robot.data.projected_gravity_b[:, 1])
+        # rew_flat_orientation = torch.square(self.robot.data.projected_gravity_b.torch[:, 1])
 
         # ========== 姿态门控：只有接近水平时速度/角速度 tracking 奖励才高 ==========
         # upright_err: projected_gravity_b 的水平分量平方和，越小越水平
@@ -3695,12 +3694,12 @@ class Wheelbipe25V3Env(DirectRLEnv):
             relative_obs_height = obs_height - self.ground_z_est
         wheel_relative_ground_heights = self._get_wheel_relative_ground_heights_raw()
         self.wheel_relative_ground_heights = wheel_relative_ground_heights
-        wheel_height_w = self.robot.data.body_pos_w[:, self._wheel_link_idx, 2]
+        wheel_height_w = self.robot.data.body_pos_w.torch[:, self._wheel_link_idx, 2]
         height_reward_ref = self._get_height_reward_reference_height(relative_obs_height, wheel_height_w)
         # print(height_reward_ref)
         # 普通速度 tracking 仍按“水平前进速度”计算：
         # 使用机体系前向 x 速度，再通过机身 pitch 投影到水平面，避免直接拿机体系 x 导致冲坡时高估水平速度。
-        root_rpy = euler_xyz_from_quat(self.robot.data.root_quat_w)
+        root_rpy = euler_xyz_from_quat(self.robot.data.root_quat_w.torch)
         pitch = wrap_to_pi(root_rpy[1])
         roll = wrap_to_pi(root_rpy[0])
         rew_flat_pitch_l1 = torch.abs(pitch*self.cfg.flat_pitch_l1_sigma)
@@ -3708,7 +3707,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         rew_flat_roll_l1 = torch.abs(roll*self.cfg.flat_roll_l1_sigma)
         rew_flat_roll_tanh = 1 - torch.tanh(torch.abs(roll)/self.cfg.flat_roll_tanh_sigma)
 
-        forward_lin_vel_horizontal = self.robot.data.root_lin_vel_b[:, 0] * torch.cos(pitch)
+        forward_lin_vel_horizontal = self.robot.data.root_lin_vel_b.torch[:, 0] * torch.cos(pitch)
         lin_vel_err = tracking_command[:, 0] - forward_lin_vel_horizontal
         if self.cfg.lin_vel_err_constraint is not None:
             track_lin_vel_err = torch.square(torch.clamp(lin_vel_err,
@@ -3726,7 +3725,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         lin_vel_abs_err = torch.abs(tracking_command[:, 0]) - torch.abs(forward_lin_vel_horizontal)
         rew_pen_high_speed = torch.square(torch.clamp(lin_vel_abs_err, max=0.)*self.cfg.high_speed_pen_sigma)
 
-        ang_vel_err = tracking_command[:, 2] - self.robot.data.root_ang_vel_b[:, 2]
+        ang_vel_err = tracking_command[:, 2] - self.robot.data.root_ang_vel_b.torch[:, 2]
         if self.cfg.ang_vel_err_constraint is not None:
             track_yaw_rate_err = torch.square(torch.clamp(ang_vel_err,
                                                          min=-self.cfg.ang_vel_err_constraint,
@@ -3737,16 +3736,16 @@ class Wheelbipe25V3Env(DirectRLEnv):
         rew_track_ang_vel_z_soft = torch.exp(-track_yaw_rate_err / self.cfg.amg_vel_z_soft_sigma)
         rew_track_ang_vel_z_huge_gap = track_yaw_rate_err>self.cfg.ang_vel_z_torlarance_gap
         rew_track_ang_vel_z_square = torch.square(ang_vel_err*self.cfg.ang_vel_z_square_sigma)
-        ang_vel_abs_err = torch.abs(tracking_command[:, 2]) - torch.abs(self.robot.data.root_ang_vel_b[:, 2])
+        ang_vel_abs_err = torch.abs(tracking_command[:, 2]) - torch.abs(self.robot.data.root_ang_vel_b.torch[:, 2])
         rew_pen_high_angVel = torch.square(torch.clamp(ang_vel_abs_err, max=0.)*self.cfg.high_angVel_pen_sigma)
         
         rew_stand_still = (
-            torch.sum(torch.square(self.robot.data.root_lin_vel_b[:, :2]), dim=1)
+            torch.sum(torch.square(self.robot.data.root_lin_vel_b.torch[:, :2]), dim=1)
             * stand_still_lin_mask.float()
-            + torch.square(self.robot.data.root_ang_vel_b[:, 2]) * stand_still_yaw_mask.float()
+            + torch.square(self.robot.data.root_ang_vel_b.torch[:, 2]) * stand_still_yaw_mask.float()
         )
         rew_stand_still_lin_vel = (
-            torch.sum(torch.abs(self.robot.data.root_lin_vel_b[:, :2]), dim=1)
+            torch.sum(torch.abs(self.robot.data.root_lin_vel_b.torch[:, :2]), dim=1)
             * stand_still_lin_mask.float()
         )
 
@@ -3903,7 +3902,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         # print('cur',obs_height)
 
         # undesired contacts
-        net_contact_forces = self.contact_sensor.data.net_forces_w_history
+        net_contact_forces = self.contact_sensor.data.net_forces_w_history.torch
         undesired_contact_force_threshold = float(
             getattr(self.cfg, "undesired_contact_force_threshold", 5.0)
         )
@@ -3980,7 +3979,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         # if getattr(self.cfg, 'enable_standup_training', False):
         #     standup_mask = in_standup.float()
         #     rew_standup_height = obs_height * standup_mask
-        #     rew_standup_vel_z = torch.clamp(self.robot.data.root_lin_vel_b[:, 2], min=0.0) * standup_mask
+        #     rew_standup_vel_z = torch.clamp(self.robot.data.root_lin_vel_b.torch[:, 2], min=0.0) * standup_mask
         #     rew_standup_smoothness = rew_action_smoothness * standup_mask
         #     rew_standup_joint_torque = rew_joint_torque * standup_mask
         #     rew_standup_wheel_power = rew_wheel_power * standup_mask
@@ -4139,9 +4138,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
         # 关键状态
         wheel_vel = self.joint_vel[:, self._wheel_idx]
-        root_lin_vel = self.robot.data.root_lin_vel_b
-        root_ang_vel = self.robot.data.root_ang_vel_b
-        applied_torque = self.robot.data.applied_torque
+        root_lin_vel = self.robot.data.root_lin_vel_b.torch
+        root_ang_vel = self.robot.data.root_ang_vel_b.torch
+        applied_torque = self.robot.data.applied_torque.torch
         self._print_tensor_stats("state/joint_vel_wheel", wheel_vel)
         self._print_tensor_stats("state/root_lin_vel_b", root_lin_vel)
         self._print_tensor_stats("state/root_ang_vel_b", root_ang_vel)
@@ -4191,9 +4190,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
         # state 类阈值
         state_checks = (
             ("state_joint_vel_wheel_abs", self.joint_vel[:, self._wheel_idx]),
-            ("state_root_lin_vel_b_abs", self.robot.data.root_lin_vel_b),
-            ("state_root_ang_vel_b_abs", self.robot.data.root_ang_vel_b),
-            ("state_applied_torque_abs", self.robot.data.applied_torque),
+            ("state_root_lin_vel_b_abs", self.robot.data.root_lin_vel_b.torch),
+            ("state_root_ang_vel_b_abs", self.robot.data.root_ang_vel_b.torch),
+            ("state_applied_torque_abs", self.robot.data.applied_torque.torch),
         )
         for key, tensor in state_checks:
             th = float(thresholds.get(key, 0.0))
@@ -4239,7 +4238,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if getattr(self.cfg, "play", False):
             return
         if env_ids is None:
-            env_ids = self.robot._ALL_INDICES
+            env_ids = _torch_indices(self.robot._ALL_INDICES)
 
         T = int(self.obs_history.maxlen)
         probs = list(self.frame_mask_probs)
@@ -4450,14 +4449,14 @@ class Wheelbipe25V3Env(DirectRLEnv):
         return indices
 
     def _get_robot_physx_view(self):
-        return getattr(self.robot, "root_physx_view", None) or getattr(self.robot, "root_physics_view", None)
+        return getattr(self.robot, "root_view", None) or getattr(self.robot, "root_physics_view", None)
 
     def _get_body_masses_tensor(self) -> torch.Tensor | None:
-        return torch.as_tensor(self.robot.root_physx_view.get_masses(), dtype=torch.float, device=self.device)
+        return torch.as_tensor(self.robot.root_view.get_masses(), dtype=torch.float, device=self.device)
 
     def _get_body_mass_scale_tensor(self) -> torch.Tensor | None:
         masses = self._get_body_masses_tensor()
-        default_masses = getattr(self.robot.data, "default_mass", None)
+        default_masses = _torch_data(getattr(self.robot.data, "default_mass", None))
         if masses is None or default_masses is None:
             return None
         default_masses = torch.as_tensor(default_masses, dtype=torch.float, device=self.device)
@@ -4492,10 +4491,10 @@ class Wheelbipe25V3Env(DirectRLEnv):
         )
 
     def _get_body_inertias_tensor(self) -> torch.Tensor | None:
-        return torch.as_tensor(self.robot.root_physx_view.get_inertias(), dtype=torch.float, device=self.device)
+        return torch.as_tensor(self.robot.root_view.get_inertias(), dtype=torch.float, device=self.device)
 
     def _get_body_material_tensor(self) -> torch.Tensor | None:
-        return torch.as_tensor(self.robot.root_physx_view.get_material_properties(), dtype=torch.float, device=self.device)
+        return torch.as_tensor(self.robot.root_view.get_material_properties(), dtype=torch.float, device=self.device)
 
     def _get_scan_dot_obs(self) -> torch.Tensor:
         scan_dim = int(getattr(self.cfg, "n_scan", 0) or 0)
@@ -4529,7 +4528,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         return self._pad_flat_features(spring_obs, spring_dim)
 
     def _get_legacy_contact_force_obs(self) -> torch.Tensor:
-        net_contact_forces = getattr(getattr(self.contact_sensor, "data", None), "net_forces_w_history", None)
+        net_contact_forces = _torch_data(getattr(getattr(self.contact_sensor, "data", None), "net_forces_w_history", None))
         if net_contact_forces is None or len(self._desired_contact_link_idx) == 0:
             return torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
         contact_force = net_contact_forces[:, 0, self._desired_contact_link_idx].reshape(self.num_envs, -1)
@@ -4543,11 +4542,11 @@ class Wheelbipe25V3Env(DirectRLEnv):
             return torch.zeros(self.num_envs, target_dim, dtype=torch.float, device=self.device)
 
         eps = 1.0e-8
-        default_stiffness = self.robot.data.default_joint_stiffness[:, self._actuate_idx].clamp_min(eps)
-        default_damping = self.robot.data.default_joint_damping[:, self._actuate_idx].clamp_min(eps)
-        joint_stiffness_scale = self.robot.data.joint_stiffness[:, self._actuate_idx] / default_stiffness
-        joint_damping_scale = self.robot.data.joint_damping[:, self._actuate_idx] / default_damping
-        joint_friction = getattr(self.robot.data, "joint_friction_coeff", None)
+        default_stiffness = self.robot.data.default_joint_stiffness.torch[:, self._actuate_idx].clamp_min(eps)
+        default_damping = self.robot.data.default_joint_damping.torch[:, self._actuate_idx].clamp_min(eps)
+        joint_stiffness_scale = self.robot.data.joint_stiffness.torch[:, self._actuate_idx] / default_stiffness
+        joint_damping_scale = self.robot.data.joint_damping.torch[:, self._actuate_idx] / default_damping
+        joint_friction = _torch_data(getattr(self.robot.data, "joint_friction_coeff", None))
         if joint_friction is None:
             joint_friction = torch.zeros_like(joint_stiffness_scale)
         else:
@@ -4556,7 +4555,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         masses = self._get_body_masses_tensor()
         if masses is None:
             masses = torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
-        body_com = getattr(self.robot.data, "body_com_pos_b", None)
+        body_com = _torch_data(getattr(self.robot.data, "body_com_pos_b", None))
         if body_com is None:
             body_com = torch.zeros(self.num_envs, 0, dtype=torch.float, device=self.device)
         material = self._get_body_material_tensor()
@@ -4580,7 +4579,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         state_dim = int(getattr(self.cfg, "n_state_est", 0) or 0)
         state_obs = torch.cat(
             [
-                self.robot.data.root_lin_vel_b * self.cfg.lin_vel_scale,
+                self.robot.data.root_lin_vel_b.torch * self.cfg.lin_vel_scale,
                 obs_height * self.cfg.height_scale,
                 self._get_legacy_spring_state_obs(),
             ],
@@ -4641,15 +4640,15 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
         costs: dict[str, torch.Tensor] = {}
         joint_vel = self.joint_vel[:, self._actuate_idx]
-        joint_vel_limits = getattr(self.robot.data, "joint_vel_limits", None)
+        joint_vel_limits = _torch_data(getattr(self.robot.data, "joint_vel_limits", None))
         if joint_vel_limits is not None:
             joint_vel_limits = joint_vel_limits[:, self._actuate_idx]
             costs["dof_vel_limit"] = torch.sum(torch.relu(torch.abs(joint_vel) - joint_vel_limits), dim=-1)
         else:
             costs["dof_vel_limit"] = torch.zeros(self.num_envs, dtype=torch.float, device=self.device)
 
-        torque = self.robot.data.applied_torque[:, self._actuate_idx]
-        effort_limits = getattr(self.robot.data, "joint_effort_limits", None)
+        torque = self.robot.data.applied_torque.torch[:, self._actuate_idx]
+        effort_limits = _torch_data(getattr(self.robot.data, "joint_effort_limits", None))
         if effort_limits is not None:
             effort_limits = effort_limits[:, self._actuate_idx]
             costs["torque_limit"] = torch.sum(torch.relu(torch.abs(torque) - effort_limits), dim=-1)
@@ -4670,21 +4669,21 @@ class Wheelbipe25V3Env(DirectRLEnv):
         wheel_count = self._privileged_extra_wheel_count
 
         joint_stiffness = self._select_entity_features(
-            getattr(self.robot.data, "joint_stiffness", None), actuate_idx, joint_count
+            _torch_data(getattr(self.robot.data, "joint_stiffness", None)), actuate_idx, joint_count
         )
         joint_damping = self._select_entity_features(
-            getattr(self.robot.data, "joint_damping", None), actuate_idx, joint_count
+            _torch_data(getattr(self.robot.data, "joint_damping", None)), actuate_idx, joint_count
         )
 
         # spring_force = self.spring_force - 250.
 
         applied_torque = self._select_entity_features(
-            self.robot.data.applied_torque, actuate_idx, joint_count
+            self.robot.data.applied_torque.torch, actuate_idx, joint_count
         )
         obs_delay_steps = self._get_delay_time_lag_obs("obs_delay", "obs_delay_cfg", "use_obs_delay")
         act_delay_steps = self._get_delay_time_lag_obs("act_delay", "act_delay_cfg", "use_act_delay")
         # joint_acc = self._select_entity_features(
-        #     self.robot.data.joint_acc, actuate_idx, joint_count
+        #     self.robot.data.joint_acc.torch, actuate_idx, joint_count
         # )
         _, _, _, cached_wheel_lin_vel_b, _ = self._get_root_quat_inv_and_wheel_pos_b()
         wheel_lin_vel_b = torch.zeros(self.num_envs, wheel_count, 3, dtype=torch.float, device=self.device)
@@ -4697,7 +4696,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                 
         wheel_contact_force = torch.zeros(self.num_envs, wheel_count, dtype=torch.float, device=self.device)
         wheel_contact_state = torch.zeros(self.num_envs, wheel_count, dtype=torch.float, device=self.device)
-        net_contact_forces = getattr(getattr(self.contact_sensor, "data", None), "net_forces_w_history", None)
+        net_contact_forces = _torch_data(getattr(getattr(self.contact_sensor, "data", None), "net_forces_w_history", None))
         contact_peaks = self._get_wheel_contact_force_peaks(net_contact_forces)
         if contact_peaks.numel() > 0:
             padded_contact_peaks = self._pad_flat_features(contact_peaks, wheel_count)
@@ -4707,15 +4706,15 @@ class Wheelbipe25V3Env(DirectRLEnv):
             )
             wheel_contact_state = (padded_contact_peaks > desired_contact_force_threshold).float()
         
-        # body_com = self.robot.data.body_com_pos_b[:, self._privileged_extra_body_indices, :]
+        # body_com = self.robot.data.body_com_pos_b.torch[:, self._privileged_extra_body_indices, :]
 
         blocks = [
             self._clip_scale_critic_component("joint_stiffness", joint_stiffness),
             self._clip_scale_critic_component("joint_damping", joint_damping),
             # self._clip_scale_critic_component("spring_force", spring_force),
-            # self._clip_scale_critic_component("root_pos_w", self.robot.data.root_pos_w),
-            # self._clip_scale_critic_component("root_lin_vel_w", self.robot.data.root_lin_vel_w),
-            # self._clip_scale_critic_component("root_ang_vel_w", self.robot.data.root_ang_vel_w),
+            # self._clip_scale_critic_component("root_pos_w", self.robot.data.root_pos_w.torch),
+            # self._clip_scale_critic_component("root_lin_vel_w", self.robot.data.root_lin_vel_w.torch),
+            # self._clip_scale_critic_component("root_ang_vel_w", self.robot.data.root_ang_vel_w.torch),
             self._clip_scale_critic_component("joint_torque", applied_torque),
             self._clip_scale_critic_component("obs_delay_steps", obs_delay_steps),
             # self._clip_scale_critic_component("joint_acc", joint_acc),
@@ -4911,7 +4910,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
     def _get_dones(self) -> tuple[torch.Tensor, torch.Tensor]:
         # contact termination
         reset_contact_force = torch.norm(
-            self.contact_sensor.data.net_forces_w[:, self._reset_contact_link_idx], dim=-1)
+            self.contact_sensor.data.net_forces_w.torch[:, self._reset_contact_link_idx], dim=-1)
         time_out = self.episode_length_buf >= self.max_episode_length - 1
         terminate = torch.any(reset_contact_force > 1.0, dim=-1)
 
@@ -4922,8 +4921,8 @@ class Wheelbipe25V3Env(DirectRLEnv):
         # This prevents a single "bad" env from polluting rollout with NaNs.
         # ------------------------------------------------------------------
         joint_vel_act = self.joint_vel[:, self._actuate_idx]
-        root_lin_vel_b = self.robot.data.root_lin_vel_b
-        root_ang_vel_b = self.robot.data.root_ang_vel_b
+        root_lin_vel_b = self.robot.data.root_lin_vel_b.torch
+        root_ang_vel_b = self.robot.data.root_ang_vel_b.torch
 
         nan_terminate = (
             ~torch.isfinite(joint_vel_act).all(dim=-1)
@@ -4992,7 +4991,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             terminate |= obs_outlier_terminate
 
         # orientation termination
-        root_rpy = euler_xyz_from_quat(self.robot.data.root_quat_w)
+        root_rpy = euler_xyz_from_quat(self.robot.data.root_quat_w.torch)
         roll_limit_rad = torch.deg2rad(
             torch.tensor(float(getattr(self.cfg, "termination_roll_deg", 40.0)), device=self.device)
         )
@@ -5008,7 +5007,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                     device=self.device,
                 )
             )
-            reset_heading_error = torch.abs(wrap_to_pi(self.robot.data.heading_w - self.reset_heading_target))
+            reset_heading_error = torch.abs(wrap_to_pi(self.robot.data.heading_w.torch - self.reset_heading_target))
             terminate |= reset_heading_error > reset_heading_target_threshold_rad
         # 根据不同状态机覆盖终止需求
         terminate, time_out = self.state_machine_manager.apply_done_masks(
@@ -5029,11 +5028,11 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
     def _reset_idx(self, env_ids: Sequence[int] | None):
         if env_ids is None or len(env_ids) == self.num_envs:
-            env_ids = self.robot._ALL_INDICES
+            env_ids = _torch_indices(self.robot._ALL_INDICES)
 
         # extra infos
         self.extras['termination_ids'] = env_ids
-        self.extras['termination_privileged_obs'] = self.get_privilaged_obs()[env_ids]
+        self.extras['termination_privileged_obs'] = self._get_observations()['critic'][env_ids]
 
         # 重置课程管理器
         if self.curriculum_manager is not None and len(env_ids) > 0:
@@ -5081,9 +5080,9 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self._clear_predefined_reset_air_command_limits(env_ids)
 
         # Reset robot obs
-        joint_pos = self.robot.data.default_joint_pos[env_ids]
-        joint_vel = self.robot.data.default_joint_vel[env_ids]
-        default_root_state = self.robot.data.default_root_state[env_ids]
+        joint_pos = self.robot.data.default_joint_pos.torch[env_ids]
+        joint_vel = self.robot.data.default_joint_vel.torch[env_ids]
+        default_root_state = self.robot.data.default_root_state.torch[env_ids]
         default_root_state[:, :3] += self.terrain.env_origins[env_ids]
         # self.robot.write_root_state_to_sim(default_root_state, env_ids)
         self.robot.write_joint_state_to_sim(joint_pos, joint_vel, None, env_ids)
@@ -5139,14 +5138,14 @@ class Wheelbipe25V3Env(DirectRLEnv):
 
     def _get_randomize_params(self):
         params_dict = dict()
-        params_dict["joint_stiffness"] = self.robot.data.joint_stiffness
-        params_dict["joint_damping"] = self.robot.data.joint_damping
-        params_dict["joint_armature"] = self.robot.data.joint_armature
-        params_dict["joint_friction_coeff"] = self.robot.data.joint_friction_coeff
-        params_dict["root_com_pos_w"] = self.robot.data.root_com_pos_w
-        params_dict["root_com_quat_w"] = self.robot.data.root_com_quat_w
-        params_dict["body_com_pos_w"] = self.robot.data.body_com_pos_w
-        params_dict["body_com_quat_w"] = self.robot.data.body_com_quat_w
+        params_dict["joint_stiffness"] = self.robot.data.joint_stiffness.torch
+        params_dict["joint_damping"] = self.robot.data.joint_damping.torch
+        params_dict["joint_armature"] = self.robot.data.joint_armature.torch
+        params_dict["joint_friction_coeff"] = self.robot.data.joint_friction_coeff.torch
+        params_dict["root_com_pos_w"] = self.robot.data.root_com_pos_w.torch
+        params_dict["root_com_quat_w"] = self.robot.data.root_com_quat_w.torch
+        params_dict["body_com_pos_w"] = self.robot.data.body_com_pos_w.torch
+        params_dict["body_com_quat_w"] = self.robot.data.body_com_quat_w.torch
         params_dict["body_inertias"] = self.robot.root_physics_view.get_inertias() # [env,bodies,9]
         params_dict["body_masses"] = self.robot.root_physics_view.get_masses() # [env,bodies,1]
         params_dict["body_properties"] = self.robot.root_physics_view.get_material_porperties() # [env,bodies,3], static/dynamic friction, restitution
@@ -5165,7 +5164,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
         if not isinstance(velocity_range, Mapping):
             velocity_range = {}
 
-        root_states = self.robot.data.default_root_state[env_ids].clone()
+        root_states = self.robot.data.default_root_state.torch[env_ids].clone()
         pose_keys = ("x", "y", "z", "roll", "pitch", "yaw")
         pose_ranges = torch.tensor(
             [self._range_pair_as_float(pose_range.get(key), (0.0, 0.0)) for key in pose_keys],
@@ -5505,7 +5504,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
                     leg_mode_assigned |= leg_mask
                 random_length[ground_lrs_ids] = pdf_random_length
                 random_angle[ground_lrs_ids] = pdf_random_angle
-                pdf_root_state = self.robot.data.default_root_state[ground_lrs_env_ids]
+                pdf_root_state = self.robot.data.default_root_state.torch[ground_lrs_env_ids]
                 pdf_root_state[:,2] = float(predefined_reset_ground.get("start_root_height", 0.0))
                 pdf_root_state[:, :3] += self.terrain.env_origins[ground_lrs_env_ids]
                 self.robot.write_root_state_to_sim(pdf_root_state, ground_lrs_env_ids)
@@ -5575,11 +5574,11 @@ class Wheelbipe25V3Env(DirectRLEnv):
             # print("spring force:", self.spring_force)
         # # virtual spring simulate
         # elif self._upper_spring_link_idx is not None and self._lower_spring_link_idx is not None:
-        #     upper_pos_w = self.robot.data.body_pos_w[:,self._upper_spring_link_idx]
-        #     lower_pos_w = self.robot.data.body_pos_w[:,self._lower_spring_link_idx]
+        #     upper_pos_w = self.robot.data.body_pos_w.torch[:,self._upper_spring_link_idx]
+        #     lower_pos_w = self.robot.data.body_pos_w.torch[:,self._lower_spring_link_idx]
         #     force_vec_w = lower_pos_w - upper_pos_w
         #     # force_vec_w_normal = force_vec_w / torch.norm(force_vec_w,p=2,dim=-1,keepdim=True)
-        #     lower_quat_w = self.robot.data.body_quat_w[:,self._lower_spring_link_idx]
+        #     lower_quat_w = self.robot.data.body_quat_w.torch[:,self._lower_spring_link_idx]
         #     force_vec_b = quat_apply_inverse(lower_quat_w, force_vec_w)
         #     force_vec_b_normal = force_vec_b / torch.norm(force_vec_b,p=2,dim=-1,keepdim=True)
         #     self.robot.set_external_force_and_torque(forces=self.spring_force*force_vec_b_normal,
@@ -5676,7 +5675,7 @@ class Wheelbipe25V3Env(DirectRLEnv):
             self._cached_ground_height_valid = True
             return
 
-        ray_hits = getattr(self.height_scanner.data, "ray_hits_w", None)
+        ray_hits = _torch_data(getattr(self.height_scanner.data, "ray_hits_w", None))
         if ray_hits is None or ray_hits.ndim != 3 or ray_hits.shape[1] == 0:
             self.ground_z_est = self.terrain.env_origins[:, 2]
             self._cached_ground_height_valid = True
@@ -5692,4 +5691,4 @@ class Wheelbipe25V3Env(DirectRLEnv):
         self.ground_z_est = torch.where(env_any_valid, mean_z, fallback_z)
         self._cached_ground_height_valid = True
         # print('z_est:',self.ground_z_est)
-        # print('z_abs:',self.robot.data.root_pos_w[:,2])
+        # print('z_abs:',self.robot.data.root_pos_w.torch[:,2])

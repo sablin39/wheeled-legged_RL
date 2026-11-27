@@ -90,7 +90,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         return allowed_mask
 
     def _get_body_relative_height(self, env) -> torch.Tensor:
-        return env.robot.data.root_pos_w[:, 2] - env.ground_z_est
+        return env.robot.data.root_pos_w.torch[:, 2] - env.ground_z_est
 
     def _get_mean_leg_length(self, env) -> torch.Tensor:
         _, _, wheel_pos_heading_b, _, _ = env._get_root_quat_inv_and_wheel_pos_b()
@@ -377,7 +377,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         base_force_z = float(assist_cfg.get("force_z", 0.0))
         missing_gain = float(assist_cfg.get("missing_velocity_force_gain", 0.0))
         missing_vel = torch.clamp(
-            env.jump_takeoff_ref_release_vel_z - env.robot.data.root_lin_vel_w[:, 2],
+            env.jump_takeoff_ref_release_vel_z - env.robot.data.root_lin_vel_w.torch[:, 2],
             min=0.0,
         )
         force_z = (base_force_z + missing_gain * missing_vel) * force_scale
@@ -392,7 +392,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         body_idx = self._get_assist_base_body_idx(env)
         force_w = torch.zeros((env_ids.numel(), 3), dtype=torch.float, device=env.device)
         force_w[:, 2] = force_z[env_ids]
-        body_quat_w = env.robot.data.body_quat_w[env_ids, body_idx]
+        body_quat_w = env.robot.data.body_quat_w.torch[env_ids, body_idx]
         force_b = quat_apply_inverse(body_quat_w, force_w).unsqueeze(1)
         torques = torch.zeros_like(force_b)
         env.robot.set_external_force_and_torque(
@@ -443,7 +443,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         if max_z_velocity is not None:
             target_z_velocity = torch.clamp(target_z_velocity, max=float(max_z_velocity))
 
-        root_velocity = env.robot.data.root_vel_w[sampled].clone()
+        root_velocity = env.robot.data.root_vel_w.torch[sampled].clone()
         if assist_cfg.get("mode", "set_if_lower") == "set":
             root_velocity[:, 2] = target_z_velocity[sampled]
         else:
@@ -583,7 +583,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
             env.jump_takeoff_push_max_vel_z[enter_mask] = 0.0
             if not hasattr(env, "jump_takeoff_prev_vel_z"):
                 env.jump_takeoff_prev_vel_z = torch.zeros(env.num_envs, dtype=torch.float, device=env.device)
-            env.jump_takeoff_prev_vel_z[enter_mask] = env.robot.data.root_lin_vel_w[enter_mask, 2]
+            env.jump_takeoff_prev_vel_z[enter_mask] = env.robot.data.root_lin_vel_w.torch[enter_mask, 2]
             env.jump_takeoff_trigger_event[enter_mask] = True
             env.jump_takeoff_push_event[enter_mask] = True
             self._sample_takeoff_force_assist(env, cfg, enter_mask)
@@ -617,7 +617,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                 env.jump_takeoff_episode_max_height[active],
                 body_height[active],
             )
-            vel_z = torch.clamp(env.robot.data.root_lin_vel_w[:, 2], min=0.0)
+            vel_z = torch.clamp(env.robot.data.root_lin_vel_w.torch[:, 2], min=0.0)
             env.jump_takeoff_episode_max_vel_z[active] = torch.maximum(
                 env.jump_takeoff_episode_max_vel_z[active],
                 vel_z[active],
@@ -667,7 +667,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         )[active]
         push_active = active & (env.jump_takeoff_phase == self.PHASE_PUSH)
         if torch.any(push_active):
-            current_vel_z = torch.clamp(env.robot.data.root_lin_vel_w[:, 2], min=0.0)
+            current_vel_z = torch.clamp(env.robot.data.root_lin_vel_w.torch[:, 2], min=0.0)
             env.jump_takeoff_push_max_vel_z[push_active] = torch.maximum(
                 env.jump_takeoff_push_max_vel_z[push_active],
                 current_vel_z[push_active],
@@ -805,7 +805,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
             body_height = self._get_body_relative_height(env)
             height_ok = torch.abs(body_height - env.height_cmd) <= height_error_max
             lin_vel_error = torch.norm(
-                env.robot.data.root_lin_vel_b[:, :2] - env.command[:, :2],
+                env.robot.data.root_lin_vel_b.torch[:, :2] - env.command[:, :2],
                 dim=-1,
             )
             stable_mask &= height_ok & (lin_vel_error <= lin_vel_error_max)
@@ -830,8 +830,8 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
         push_f = (phase == self.PHASE_PUSH).float()
         tuck_f = (phase == self.PHASE_TUCK).float()
         if not hasattr(env, "jump_takeoff_prev_vel_z"):
-            env.jump_takeoff_prev_vel_z = env.robot.data.root_lin_vel_w[:, 2].detach().clone()
-        current_vel_z = env.robot.data.root_lin_vel_w[:, 2]
+            env.jump_takeoff_prev_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2].detach().clone()
+        current_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
 
         for term_name, scale_cfg in cfg.get("reward_scales", {}).items():
             if term_name not in reward_terms:
@@ -907,7 +907,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                 elif addition_type == "release_vel_z_shortfall":
                     offset = max(float(addition_cfg.get("offset", 0.0)), 0.0)
                     max_penalty = addition_cfg.get("max", None)
-                    measured_vel_z = env.robot.data.root_lin_vel_w[:, 2]
+                    measured_vel_z = env.robot.data.root_lin_vel_w.torch[:, 2]
                     if addition_cfg.get("measure", "push_max") == "push_max":
                         measured_vel_z = env.jump_takeoff_push_max_vel_z
                     shortfall = torch.clamp(
@@ -921,11 +921,11 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                     added_reward = default_mask * shortfall
                 elif addition_type == "release_vel_z_tracking_l1":
                     offset = max(float(addition_cfg.get("offset", 0.0)), 0.0)
-                    error = torch.abs(env.robot.data.root_lin_vel_w[:, 2] - env.jump_takeoff_ref_release_vel_z)
+                    error = torch.abs(env.robot.data.root_lin_vel_w.torch[:, 2] - env.jump_takeoff_ref_release_vel_z)
                     added_reward = default_mask * torch.clamp(error - offset, min=0.0)
                 elif addition_type == "release_vel_z_tracking_exp":
                     sigma = max(float(addition_cfg.get("sigma", 1.0)), 1.0e-6)
-                    error = env.robot.data.root_lin_vel_w[:, 2] - env.jump_takeoff_ref_release_vel_z
+                    error = env.robot.data.root_lin_vel_w.torch[:, 2] - env.jump_takeoff_ref_release_vel_z
                     added_reward = default_mask * torch.exp(-torch.square(error) / sigma)
                 elif addition_type == "push_height_tracking_exp":
                     ref_height, _ = self._get_ballistic_push_reference(env, cfg)
@@ -937,7 +937,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                 elif addition_type == "push_vel_z_tracking_exp":
                     _, ref_vel_z = self._get_ballistic_push_reference(env, cfg)
                     sigma = max(float(addition_cfg.get("sigma", 1.0)), 1.0e-6)
-                    error = env.robot.data.root_lin_vel_w[:, 2] - ref_vel_z
+                    error = env.robot.data.root_lin_vel_w.torch[:, 2] - ref_vel_z
                     added_reward = default_mask * torch.exp(-torch.square(error) / sigma)
                 elif addition_type == "peak_height_tracking_exp":
                     sigma = max(float(addition_cfg.get("sigma", 0.01)), 1.0e-6)
@@ -970,7 +970,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                     )
                 elif addition_type == "trajectory_vel_z_tracking_l1":
                     offset = max(float(addition_cfg.get("offset", 0.0)), 0.0)
-                    error = torch.abs(env.robot.data.root_lin_vel_w[:, 2] - env.jump_takeoff_ref_vel_z)
+                    error = torch.abs(env.robot.data.root_lin_vel_w.torch[:, 2] - env.jump_takeoff_ref_vel_z)
                     added_reward = default_mask * torch.clamp(error - offset, min=0.0)
                 elif addition_type == "trajectory_vel_z_tracking_exp":
                     sigma = max(float(addition_cfg.get("sigma", 1.0)), 1.0e-6)
@@ -978,7 +978,7 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                         _, target_vel_z, _ = self._get_ballistic_reference(env, cfg)
                     else:
                         target_vel_z = env.jump_takeoff_ref_vel_z
-                    error = env.robot.data.root_lin_vel_w[:, 2] - target_vel_z
+                    error = env.robot.data.root_lin_vel_w.torch[:, 2] - target_vel_z
                     added_reward = default_mask * torch.exp(-torch.square(error) / sigma)
                 elif addition_type == "leg_retraction":
                     _, _, wheel_pos_heading_b, _, _ = env._get_root_quat_inv_and_wheel_pos_b()
@@ -1025,10 +1025,10 @@ class JumpTakeoffStateMachine(WheelbipeStateMachineBase):
                     target = float(addition_cfg.get("target", 0.22))
                     sigma = max(float(addition_cfg.get("sigma", 0.01)), 1.0e-6)
                     wheel_bottom_z = (
-                        env.robot.data.body_pos_w[:, env._wheel_link_idx, 2]
+                        env.robot.data.body_pos_w.torch[:, env._wheel_link_idx, 2]
                         - self._get_wheel_radius(env)
                     )
-                    rel_wheel_bottom_z = wheel_bottom_z - env.robot.data.root_pos_w[:, 2].unsqueeze(-1)
+                    rel_wheel_bottom_z = wheel_bottom_z - env.robot.data.root_pos_w.torch[:, 2].unsqueeze(-1)
                     target_rel_wheel_bottom_z = -target
                     added_reward = default_mask * torch.exp(
                         -torch.square(rel_wheel_bottom_z - target_rel_wheel_bottom_z) / sigma

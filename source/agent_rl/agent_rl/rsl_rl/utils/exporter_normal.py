@@ -56,7 +56,7 @@ def export_mlp_barlow_twins_actor_torchscript(
         m = m.half()
     obs_prop = torch.randn(1, num_prop, device=device, dtype=dtype)
     obs_hist = torch.randn(1, num_hist, num_prop, device=device, dtype=dtype)
-    wrapper = _BarlowTwinsActorExportWrapper(m).to(device)
+    wrapper = _BarlowTwinsActorExportWrapper(m).to(device).eval()
     if use_fp16:
         wrapper = wrapper.half()
     with torch.inference_mode():
@@ -73,7 +73,7 @@ def export_mlp_barlow_twins_actor_onnx(
     *,
     device: str | torch.device = "cpu",
     filename: str = "model.onnx",
-    opset_version: int = 13,
+    opset_version: int = 18,
     verbose: bool = False,
 ) -> str:
     """导出同构策略为 ONNX（float32），输入名 ``nn_input0`` / ``nn_input1``，输出 ``nn_output``。"""
@@ -82,7 +82,7 @@ def export_mlp_barlow_twins_actor_onnx(
     m = copy.deepcopy(backbone).to(device).eval()
     obs_prop = torch.randn(1, num_prop, device=device, dtype=torch.float32)
     obs_hist = torch.randn(1, num_hist, num_prop, device=device, dtype=torch.float32)
-    wrapper = _BarlowTwinsActorExportWrapper(m).to(device)
+    wrapper = _BarlowTwinsActorExportWrapper(m).to(device).eval()
     with torch.inference_mode():
         _ = wrapper(obs_prop, obs_hist)
     torch.onnx.export(
@@ -188,7 +188,7 @@ def export_policy_as_onnx(
     obs_keys = list(obs_dict.keys())
     obs_values = [obs_dict[k] for k in obs_keys]
     
-    exporter = _OnnxPolicyExporter(policy, device, obs_keys)
+    exporter = _OnnxPolicyExporter(policy, device, obs_keys).eval()
     with torch.no_grad():
         net_out = exporter(*obs_values)
     output_names = ["actions"]
@@ -197,7 +197,7 @@ def export_policy_as_onnx(
         tuple(obs_values),
         os.path.join(path, filename),
         export_params=True,
-        opset_version=11,
+        opset_version=18,
         verbose=verbose,
         input_names=obs_keys,
         output_names=output_names,

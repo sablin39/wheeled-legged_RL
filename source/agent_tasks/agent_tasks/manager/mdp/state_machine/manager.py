@@ -145,7 +145,7 @@ class StateMachineManager:
         if self._marker is None or not self._marker_name_to_index:
             return
 
-        positions = env.robot.data.root_pos_w.clone()
+        positions = env.robot.data.root_pos_w.torch.clone()
         positions[:, 2] += self._marker_height_offset
         marker_indices = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
         priorities = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
